@@ -12,6 +12,40 @@ Q+K model:
 
 This package is being refactored from the working scripts in `code/`.
 
+## Unified workflow
+
+The recommended package workflow is now:
+
+```r
+library(mixFunMap)
+
+sim <- simulate_gompertz_qtl(n = 80, m = 150, target_snr = 6)
+
+fit <- fit_mixfunmap(
+  pheno = sim$pheno,
+  index = sim$time,
+  Q = sim$Q,
+  K = sim$K,
+  mean = mean_sigmoid(family = "auto", criterion = "rmse"),
+  engine = "auto",
+  max_outer = 6,
+  verbose = FALSE
+)
+
+scan <- scan_mixfunmap(fit, sim$geno, max_outer_snp = 2)
+eff <- estimate_effect(scan, snp = "top")
+
+plot_fit(fit)
+plot_qq(scan)
+plot_manhattan(scan)
+plot_effect(eff)
+```
+
+`mean_sigmoid(family = "auto")` compares Gompertz and logistic mean curves
+using all samples before genome-wide scanning. Because both curves use three
+parameters, the default selection criterion is goodness of fit (`rmse`) rather
+than AIC/BIC.
+
 ## Simulation quick start
 
 ```r

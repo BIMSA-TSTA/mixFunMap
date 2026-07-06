@@ -8,7 +8,8 @@ Authors@R:
 Author: mixFunMap Developers
 Maintainer: mixFunMap Developers <maintainer@example.com>
 Description: Provides prototype tools for Q+K mixed functional mapping of
-    dynamic traits using Gompertz curves, P3D variance reuse, and Wald tests.
+    dynamic traits using modular sigmoid mean curves, P3D variance reuse,
+    Wald tests, dynamic effect summaries, and plotting helpers.
 License: MIT + file LICENSE
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)

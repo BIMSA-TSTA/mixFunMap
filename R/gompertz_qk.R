@@ -91,21 +91,23 @@ build_Zstar <- function(J_list) {
   Matrix::bdiag(J_list)
 }
 
-build_ytil <- function(pheno, time, theta_mat, J_list) {
+build_ytil <- function(pheno, time, theta_mat, J_list, mean_fun = mean_gompertz()) {
+  mean_fun <- validate_mean_fun(mean_fun)
   n_time <- nrow(pheno)
   n <- ncol(pheno)
   ytil <- numeric(n * n_time)
 
   for (i in seq_len(n)) {
     idx <- ((i - 1) * n_time + 1):(i * n_time)
-    mu <- gompertz_mu(theta_mat[i, ], time)
+    mu <- mean_fun$mu(theta_mat[i, ], time)
     ytil[idx] <- pheno[, i] - mu + as.numeric(J_list[[i]] %*% theta_mat[i, ])
   }
   ytil
 }
 
-build_linearized_mats <- function(pheno, time, theta_mat, Xfix) {
-  if (exists("build_linearized_mats_cpp", mode = "function")) {
+build_linearized_mats <- function(pheno, time, theta_mat, Xfix, mean_fun = mean_gompertz()) {
+  mean_fun <- validate_mean_fun(mean_fun)
+  if (identical(mean_fun$name, "gompertz") && exists("build_linearized_mats_cpp", mode = "function")) {
     out <- tryCatch(
       build_linearized_mats_cpp(
         pheno = as.matrix(pheno),
@@ -119,11 +121,11 @@ build_linearized_mats <- function(pheno, time, theta_mat, Xfix) {
   }
 
   n <- ncol(pheno)
-  J_list <- lapply(seq_len(n), function(i) gompertz_jac(theta_mat[i, ], time))
+  J_list <- lapply(seq_len(n), function(i) mean_fun$jac(theta_mat[i, ], time))
   list(
     Xstar = build_Xstar(J_list, Xfix),
     Zstar = build_Zstar(J_list),
-    ytil = build_ytil(pheno, time, theta_mat, J_list)
+    ytil = build_ytil(pheno, time, theta_mat, J_list, mean_fun = mean_fun)
   )
 }
 
@@ -359,13 +361,15 @@ fit_curve_param_LMM <- function(pheno,
                                 fix_tau3 = TRUE,
                                 reml_every = 1L,
                                 reml_stop_after = Inf,
-                                solver = c("henderson", "cpp_dense", "R_dense")) {
+                                solver = c("henderson", "cpp_dense", "R_dense"),
+                                mean_fun = mean_gompertz()) {
   solver <- match.arg(solver)
+  mean_fun <- validate_mean_fun(mean_fun)
   pheno <- as.matrix(pheno)
   n_time <- nrow(pheno)
   n <- ncol(pheno)
   c_dim <- ncol(Xfix)
-  p <- 3
+  p <- mean_fun$npar
 
   if (length(t) != n_time) stop("length(t) must equal nrow(pheno).", call. = FALSE)
   if (nrow(Xfix) != n) stop("nrow(Xfix) must equal ncol(pheno).", call. = FALSE)
@@ -374,18 +378,24 @@ fit_curve_param_LMM <- function(pheno,
   K <- stabilize_kinship(K)
 
   if (is.null(theta_init)) {
-    th0 <- init_gompertz(pheno, t)
+    th0 <- mean_fun$init(pheno, t)
     theta_mat <- matrix(rep(th0, n), nrow = n, ncol = p, byrow = TRUE)
   } else {
     theta_mat <- theta_init
-    if (!all(dim(theta_mat) == c(n, p))) stop("theta_init must be n x 3.", call. = FALSE)
+    if (!all(dim(theta_mat) == c(n, p))) {
+      stop("theta_init must be n x ", p, ".", call. = FALSE)
+    }
   }
-  theta_mat <- clip_theta(theta_mat, t)
+  colnames(theta_mat) <- mean_fun$par_names
+  theta_mat <- mean_fun$clip(theta_mat, t)
 
   phi <- min(max(var_init$phi, 1e-4), 0.98)
   gamma <- min(max(var_init$gamma, 1e-4), 10)
+  if (is.null(var_init$tau2)) var_init$tau2 <- rep(0.2, p)
+  if (length(var_init$tau2) < p) var_init$tau2 <- rep(var_init$tau2, length.out = p)
   tau2 <- pmin(pmax(var_init$tau2, 1e-6), 50)
-  if (fix_tau3) tau2[3] <- 1e-6
+  tau2 <- tau2[seq_len(p)]
+  if (fix_tau3 && p >= 3) tau2[3] <- 1e-6
 
   last_theta <- theta_mat
   sol <- NULL
@@ -400,7 +410,7 @@ fit_curve_param_LMM <- function(pheno,
   for (it in seq_len(max_outer)) {
     n_iter <- it
     t_linearize <- proc.time()[["elapsed"]]
-    lin <- build_linearized_mats(pheno, t, theta_mat, Xfix)
+    lin <- build_linearized_mats(pheno, t, theta_mat, Xfix, mean_fun = mean_fun)
     Xstar <- lin$Xstar
     Zstar <- lin$Zstar
     ytil <- lin$ytil
@@ -433,7 +443,7 @@ fit_curve_param_LMM <- function(pheno,
         phi <- min(max(stats::plogis(vhat[1]), 1e-4), 0.98)
         gamma <- min(max(exp(vhat[2]), 1e-4), 10)
         tau2 <- pmin(pmax(exp(vhat[seq.int(3, 2 + p)]), 1e-6), 50)
-        if (fix_tau3) tau2[3] <- 1e-6
+        if (fix_tau3 && p >= 3) tau2[3] <- 1e-6
       } else if (isTRUE(verbose)) {
         message(sprintf("[outer %d] REML optimization failed; reusing previous variance parameters.", it))
       }
@@ -460,14 +470,15 @@ fit_curve_param_LMM <- function(pheno,
     t_theta <- proc.time()[["elapsed"]]
     theta_new <- update_theta(Xfix, sol$b_hat, sol$u_hat, n, c_dim, p)
     theta_mat <- (1 - damp_alpha) * last_theta + damp_alpha * theta_new
-    theta_mat <- clip_theta(theta_mat, t)
+    colnames(theta_mat) <- mean_fun$par_names
+    theta_mat <- mean_fun$clip(theta_mat, t)
     dtheta <- max(abs(theta_mat - last_theta), na.rm = TRUE)
     timing["theta_sec"] <- timing["theta_sec"] + proc.time()[["elapsed"]] - t_theta
 
     if (isTRUE(verbose)) {
       message(sprintf(
-        "[outer %d] phi=%.4f gamma=%.4f tau2=(%.6f,%.6f,%.6f) dtheta=%.3e",
-        it, phi, gamma, tau2[1], tau2[2], tau2[3], dtheta
+        "[outer %d] phi=%.4f gamma=%.4f tau2=(%s) dtheta=%.3e",
+        it, phi, gamma, paste(sprintf("%.6f", tau2), collapse = ","), dtheta
       ))
     }
 
@@ -487,6 +498,7 @@ fit_curve_param_LMM <- function(pheno,
     u_hat = sol$u_hat,
     Vbeta = sol$Vbeta %||% NULL,
     XtVinvX = sol$XtVinvX %||% NULL,
+    mean = mean_fun,
     solver = sol$solver %||% solver,
     converged = converged,
     n_iter = n_iter,
@@ -511,8 +523,11 @@ qkfunmap_null <- function(pheno,
                           reml_every = NULL,
                           reml_stop_after = NULL,
                           solver = c("henderson", "cpp_dense", "R_dense"),
+                          mean = mean_gompertz(),
                           ...) {
   solver <- match.arg(solver)
+  pheno <- as.matrix(pheno)
+  mean_fun <- resolve_mean_fun(mean, pheno = pheno, index = t)
   var_method <- match.arg(var_method)
   if (isTRUE(fast) && var_method == "reml") var_method <- "fast_reml"
   fast <- identical(var_method, "fast_reml")
@@ -520,7 +535,6 @@ qkfunmap_null <- function(pheno,
   if (is.null(var_init)) {
     var_init <- list(phi = 0.8, gamma = 0.1, tau2 = c(0.2, 0.2, 0.2))
   }
-  pheno <- as.matrix(pheno)
   K <- stabilize_kinship(K)
   if (is.null(max_reml_optim)) max_reml_optim <- if (isTRUE(fast)) 20L else 100L
   if (is.null(reml_every)) reml_every <- if (isTRUE(fast)) 2L else 1L
@@ -548,6 +562,7 @@ qkfunmap_null <- function(pheno,
     reml_every = reml_every,
     reml_stop_after = reml_stop_after,
     solver = solver,
+    mean_fun = mean_fun,
     ...
   )
   fit$Xfix <- Xnull
@@ -566,13 +581,27 @@ qkfunmap_null <- function(pheno,
   fit$reml_every <- reml_every
   fit$reml_stop_after <- reml_stop_after
   fit$solver <- solver
+  fit$mean <- mean_fun
   class(fit) <- c("mixfunmap_null", "list")
   fit
 }
 
-compute_snp_wald <- function(pheno, t, Xfix, K, fit_obj) {
+empty_wald_result <- function(mean_fun, converged = 0) {
+  mean_fun <- validate_mean_fun(mean_fun)
+  out <- c(
+    stats::setNames(rep(NA_real_, mean_fun$npar), paste0("beta", mean_fun$par_names)),
+    stats::setNames(NA_real_, paste0("wald", mean_fun$npar, "df")),
+    pval = NA_real_,
+    converged = converged
+  )
+  out
+}
+
+compute_snp_wald <- function(pheno, t, Xfix, K, fit_obj, mean_fun = NULL) {
+  if (is.null(mean_fun)) mean_fun <- fit_obj$mean %||% mean_gompertz()
+  mean_fun <- validate_mean_fun(mean_fun)
   n <- nrow(Xfix)
-  p <- 3
+  p <- mean_fun$npar
   c_dim <- ncol(Xfix)
   n_time <- nrow(pheno)
 
@@ -588,7 +617,7 @@ compute_snp_wald <- function(pheno, t, Xfix, K, fit_obj) {
       ok = TRUE
     )
   } else {
-    lin <- build_linearized_mats(pheno, t, fit_obj$theta, Xfix)
+    lin <- build_linearized_mats(pheno, t, fit_obj$theta, Xfix, mean_fun = mean_fun)
     sol <- solve_lmm(
       lin$ytil, lin$Xstar, lin$Zstar, K,
       fit_obj$phi, fit_obj$gamma, fit_obj$tau2, n_time,
@@ -618,7 +647,11 @@ compute_snp_wald <- function(pheno, t, Xfix, K, fit_obj) {
 
   pval <- if (is.finite(wald)) stats::pchisq(wald, df = p, lower.tail = FALSE) else NA_real_
 
-  c(betaA = beta_snp[1], betaUM = beta_snp[2], betaLAM = beta_snp[3], wald3df = wald, pval = pval)
+  c(
+    stats::setNames(beta_snp, paste0("beta", mean_fun$par_names)),
+    stats::setNames(wald, paste0("wald", p, "df")),
+    pval = pval
+  )
 }
 
 wald_test_snp <- function(pheno,
@@ -632,8 +665,11 @@ wald_test_snp <- function(pheno,
                           include_intercept = TRUE,
                           damp_alpha = 0.2,
                           fix_tau3 = TRUE,
-                          solver = c("henderson", "cpp_dense", "R_dense")) {
+                          solver = c("henderson", "cpp_dense", "R_dense"),
+                          mean_fun = NULL) {
   solver <- match.arg(solver)
+  if (is.null(mean_fun)) mean_fun <- fit_null$mean %||% mean_gompertz()
+  mean_fun <- validate_mean_fun(mean_fun)
   Xfix <- make_Xfix(
     snp_vec = snp_vec,
     Q = Q,
@@ -654,17 +690,18 @@ wald_test_snp <- function(pheno,
       verbose = verbose,
       damp_alpha = damp_alpha,
       fix_tau3 = fix_tau3,
-      solver = solver
+      solver = solver,
+      mean_fun = mean_fun
     )
   }, error = function(e) NULL)
 
   if (is.null(fit1) || !isTRUE(fit1$usable)) {
-    return(c(betaA = NA_real_, betaUM = NA_real_, betaLAM = NA_real_, wald3df = NA_real_, pval = NA_real_, converged = 0))
+    return(empty_wald_result(mean_fun, converged = 0))
   }
 
-  w <- compute_snp_wald(pheno, t, Xfix, K, fit1)
+  w <- compute_snp_wald(pheno, t, Xfix, K, fit1, mean_fun = mean_fun)
   if (is.null(w)) {
-    return(c(betaA = NA_real_, betaUM = NA_real_, betaLAM = NA_real_, wald3df = NA_real_, pval = NA_real_, converged = 0))
+    return(empty_wald_result(mean_fun, converged = 0))
   }
 
   c(w, converged = 1)
@@ -691,6 +728,7 @@ qkfunmap_scan <- function(fit_null,
   if (is.null(damp_alpha)) damp_alpha <- fit_null$damp_alpha %||% 0.2
   if (is.null(fix_tau3)) fix_tau3 <- fit_null$fix_tau3 %||% TRUE
   if (is.null(solver)) solver <- fit_null$solver %||% "henderson"
+  mean_fun <- fit_null$mean %||% mean_gompertz()
 
   scan_snp_QK(
     snp_mat = geno,
@@ -704,7 +742,8 @@ qkfunmap_scan <- function(fit_null,
     include_intercept = include_intercept,
     damp_alpha = damp_alpha,
     fix_tau3 = fix_tau3,
-    solver = solver
+    solver = solver,
+    mean = mean_fun
   )
 }
 
@@ -721,10 +760,12 @@ scan_snp_QK <- function(snp_mat,
                         damp_alpha = 0.2,
                         fix_tau3 = TRUE,
                         fit_null = NULL,
-                        solver = c("henderson", "cpp_dense", "R_dense")) {
+                        solver = c("henderson", "cpp_dense", "R_dense"),
+                        mean = mean_gompertz()) {
   solver <- match.arg(solver)
   pheno <- as.matrix(pheno)
   snp_mat <- as.matrix(snp_mat)
+  mean_fun <- resolve_mean_fun(mean, pheno = pheno, index = t)
   K <- stabilize_kinship(K)
 
   if (nrow(pheno) != length(t)) stop("pheno must be T x n and nrow(pheno) must equal length(t).", call. = FALSE)
@@ -743,8 +784,12 @@ scan_snp_QK <- function(snp_mat,
       verbose = verbose_null,
       damp_alpha = damp_alpha,
       fix_tau3 = fix_tau3,
-      solver = solver
+      solver = solver,
+      mean = mean_fun
     )
+  }
+  if (!is.null(fit_null$mean)) {
+    mean_fun <- validate_mean_fun(fit_null$mean)
   }
 
   if (!isTRUE(fit_null$usable)) {
@@ -754,7 +799,7 @@ scan_snp_QK <- function(snp_mat,
   scan_one <- function(i) {
     snp_vec <- as.numeric(snp_mat[i, ])
     if (length(unique(snp_vec[is.finite(snp_vec)])) < 2) {
-      return(c(betaA = NA_real_, betaUM = NA_real_, betaLAM = NA_real_, wald3df = NA_real_, pval = NA_real_, converged = 0))
+      return(empty_wald_result(mean_fun, converged = 0))
     }
     tryCatch({
       wald_test_snp(
@@ -769,28 +814,31 @@ scan_snp_QK <- function(snp_mat,
         include_intercept = include_intercept,
         damp_alpha = damp_alpha,
         fix_tau3 = fix_tau3,
-        solver = solver
+        solver = solver,
+        mean_fun = mean_fun
       )
     }, error = function(e) {
-      c(betaA = NA_real_, betaUM = NA_real_, betaLAM = NA_real_, wald3df = NA_real_, pval = NA_real_, converged = 0)
+      empty_wald_result(mean_fun, converged = 0)
     })
   }
 
   t_scan <- proc.time()[["elapsed"]]
   if (cores <= 1) {
-    res <- vapply(seq_len(nrow(snp_mat)), scan_one, numeric(6))
+    res <- vapply(seq_len(nrow(snp_mat)), scan_one, numeric(mean_fun$npar + 3L))
   } else {
     cl <- parallel::makeCluster(cores)
     on.exit(parallel::stopCluster(cl), add = TRUE)
     parallel::clusterExport(
       cl,
       varlist = c(
-        "gompertz_mu", "gompertz_jac", "sad1_base", "stabilize_kinship",
+        "gompertz_mu", "gompertz_jac", "init_gompertz", "sad1_base", "stabilize_kinship",
+        "logistic_mu", "logistic_jac", "init_logistic", "clip_logistic",
+        "mean_gompertz", "mean_logistic", "validate_mean_fun", "empty_wald_result",
         "build_Xstar", "build_Zstar", "build_ytil", "build_linearized_mats", "build_V", "solve_lmm",
         "solve_lmm_R_dense", "vec_to_B", "update_theta", "clip_theta", "fit_curve_param_LMM",
         "make_Xfix", "compute_snp_wald", "wald_test_snp", "pheno", "t",
         "Q", "K", "fit_null", "max_outer_snp", "include_intercept",
-        "damp_alpha", "fix_tau3", "snp_mat", "solver", "%||%"
+        "damp_alpha", "fix_tau3", "snp_mat", "solver", "mean_fun", "%||%"
       ),
       envir = environment()
     )
@@ -809,8 +857,9 @@ scan_snp_QK <- function(snp_mat,
   out
 }
 
-predict_curve_matrix <- function(theta_mat, t) {
-  if (exists("gompertz_mu_matrix_cpp", mode = "function")) {
+predict_curve_matrix <- function(theta_mat, t, mean_fun = mean_gompertz()) {
+  mean_fun <- validate_mean_fun(mean_fun)
+  if (identical(mean_fun$name, "gompertz") && exists("gompertz_mu_matrix_cpp", mode = "function")) {
     fitted_cpp <- tryCatch(
       gompertz_mu_matrix_cpp(as.matrix(theta_mat), as.numeric(t)),
       error = function(e) NULL
@@ -818,18 +867,19 @@ predict_curve_matrix <- function(theta_mat, t) {
     if (!is.null(fitted_cpp)) return(fitted_cpp)
   }
   n <- nrow(theta_mat)
-  fitted <- vapply(seq_len(n), function(i) gompertz_mu(theta_mat[i, ], t), numeric(length(t)))
+  fitted <- vapply(seq_len(n), function(i) mean_fun$mu(theta_mat[i, ], t), numeric(length(t)))
   if (!is.matrix(fitted)) fitted <- matrix(fitted, nrow = length(t), ncol = n)
   fitted
 }
 
-evaluate_curve_fit <- function(pheno, t, theta_mat) {
+evaluate_curve_fit <- function(pheno, t, theta_mat, mean_fun = mean_gompertz()) {
+  mean_fun <- validate_mean_fun(mean_fun)
   pheno <- as.matrix(pheno)
   if (ncol(pheno) != nrow(theta_mat)) {
     stop("nrow(theta_mat) must equal ncol(pheno).", call. = FALSE)
   }
 
-  fitted <- predict_curve_matrix(theta_mat, t)
+  fitted <- predict_curve_matrix(theta_mat, t, mean_fun = mean_fun)
   resid <- pheno - fitted
   rmse <- r2 <- numeric(ncol(pheno))
 

@@ -7,8 +7,21 @@
 \alias{stabilize_K}
 \alias{gompertz_mu}
 \alias{gompertz_jac}
+\alias{logistic_mu}
+\alias{logistic_jac}
+\alias{init_logistic}
+\alias{mean_gompertz}
+\alias{mean_logistic}
+\alias{mean_sigmoid}
 \alias{sad1_base}
 \alias{get_SAD1_base}
+\alias{fit_mixfunmap}
+\alias{scan_mixfunmap}
+\alias{estimate_effect}
+\alias{plot_fit}
+\alias{plot_qq}
+\alias{plot_manhattan}
+\alias{plot_effect}
 \alias{qkfunmap_null}
 \alias{qkfunmap_scan}
 \alias{scan_snp_QK}
@@ -25,15 +38,20 @@
 \alias{summarise_simulation}
 \title{mixFunMap prototype functions}
 \description{
-Prototype functions for Q+K mixed functional mapping of dynamic traits.
-The first implementation includes SNP preprocessing, VanRaden kinship,
-Gompertz curve fitting, P3D-style SNP scanning, Wald testing, C++ dense and
-Henderson mixed-model-equation solvers, and simulation helpers for relaxed
-type I error and power benchmarks.
+Prototype functions for Q+K mixed functional mapping of dynamic traits. The
+package now exposes a high-level fit-scan-effect workflow around modular
+sigmoid mean functions. The current implementation includes SNP preprocessing,
+VanRaden kinship, Gompertz and logistic mean curves, automatic sigmoid-family
+selection, P3D-style SNP scanning, Wald testing, C++ dense and Henderson
+mixed-model-equation solvers, dynamic effect summaries, base plotting helpers,
+and simulation helpers for relaxed type I error and power benchmarks.
 }
 \details{
 This is an early development package refactored from the working scripts in
-the surrounding project. Function-level documentation will be expanded as the
-API stabilizes.
+the surrounding project. The recommended user workflow is
+\code{fit_mixfunmap()}, \code{scan_mixfunmap()}, \code{estimate_effect()}, then
+\code{plot_fit()}, \code{plot_qq()}, \code{plot_manhattan()}, or
+\code{plot_effect()}. The lower-level \code{qkfunmap_null()} and
+\code{qkfunmap_scan()} interfaces remain available for compatibility.
 }
 \keyword{package}
