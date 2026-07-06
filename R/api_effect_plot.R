@@ -25,15 +25,22 @@ fit_mixfunmap <- function(pheno,
 
   mean_fun <- resolve_mean_fun(mean, pheno = pheno, index = index)
   solver <- mixfunmap_solver_from_engine(engine)
-  fit <- qkfunmap_null(
-    pheno = pheno,
-    t = index,
-    Q = Q,
-    K = K,
-    mean = mean_fun,
-    solver = solver,
-    ...
+  dots <- list(...)
+  if (identical(mean_fun$family, "lop") && is.null(dots$fix_tau3)) {
+    dots$fix_tau3 <- FALSE
+  }
+  fit_args <- c(
+    list(
+      pheno = pheno,
+      t = index,
+      Q = Q,
+      K = K,
+      mean = mean_fun,
+      solver = solver
+    ),
+    dots
   )
+  fit <- do.call(qkfunmap_null, fit_args)
   fit$engine <- engine
   fit$mean <- mean_fun
   class(fit) <- unique(c("mixfunmap_fit", class(fit)))

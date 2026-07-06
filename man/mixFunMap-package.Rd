@@ -13,6 +13,8 @@
 \alias{mean_gompertz}
 \alias{mean_logistic}
 \alias{mean_sigmoid}
+\alias{lop_basis}
+\alias{mean_lop}
 \alias{sad1_base}
 \alias{get_SAD1_base}
 \alias{fit_mixfunmap}
@@ -39,12 +41,13 @@
 \title{mixFunMap prototype functions}
 \description{
 Prototype functions for Q+K mixed functional mapping of dynamic traits. The
-package now exposes a high-level fit-scan-effect workflow around modular
-sigmoid mean functions. The current implementation includes SNP preprocessing,
-VanRaden kinship, Gompertz and logistic mean curves, automatic sigmoid-family
-selection, P3D-style SNP scanning, Wald testing, C++ dense and Henderson
-mixed-model-equation solvers, dynamic effect summaries, base plotting helpers,
-and simulation helpers for relaxed type I error and power benchmarks.
+package now exposes a high-level fit-scan-effect workflow around modular mean
+functions. The current implementation includes SNP preprocessing, VanRaden
+kinship, Gompertz and logistic mean curves, automatic sigmoid-family selection,
+Legendre orthogonal polynomial flexible trajectories, P3D-style SNP scanning,
+Wald testing, C++ dense and Henderson mixed-model-equation solvers, dynamic
+effect summaries, base plotting helpers, and simulation helpers for relaxed
+type I error and power benchmarks.
 }
 \details{
 This is an early development package refactored from the working scripts in

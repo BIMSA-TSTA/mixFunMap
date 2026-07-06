@@ -46,6 +46,25 @@ using all samples before genome-wide scanning. Because both curves use three
 parameters, the default selection criterion is goodness of fit (`rmse`) rather
 than AIC/BIC.
 
+## LOP flexible trajectory
+
+For trajectories without a clear sigmoid form, use Legendre orthogonal
+polynomials:
+
+```r
+fit_lop <- fit_mixfunmap(
+  pheno = sim$pheno,
+  index = sim$time,
+  Q = sim$Q,
+  K = sim$K,
+  mean = mean_lop(degree = "auto", criterion = "BIC"),
+  verbose = FALSE
+)
+```
+
+LOP degree selection is based on the population-average trajectory and is fixed
+before SNP scanning. It is not re-selected marker by marker.
+
 ## Simulation quick start
 
 ```r

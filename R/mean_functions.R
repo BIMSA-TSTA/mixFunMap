@@ -110,6 +110,7 @@ mean_sigmoid <- function(family = c("auto", "gompertz", "logistic"),
 
   out <- list(
     name = "sigmoid_auto",
+    auto_type = "sigmoid",
     family = "sigmoid",
     candidates = c("gompertz", "logistic"),
     criterion = criterion,
@@ -119,13 +120,162 @@ mean_sigmoid <- function(family = c("auto", "gompertz", "logistic"),
   out
 }
 
+scale_lop_index <- function(index) {
+  rng <- range(index, finite = TRUE)
+  if (!all(is.finite(rng))) stop("index must contain finite values.", call. = FALSE)
+  span <- diff(rng)
+  if (!is.finite(span) || span <= 0) return(rep(0, length(index)))
+  2 * (index - rng[1]) / span - 1
+}
+
+lop_basis <- function(index, degree, scale_index = TRUE) {
+  degree <- as.integer(degree[1])
+  if (!is.finite(degree) || degree < 0) stop("degree must be a non-negative integer.", call. = FALSE)
+  x <- if (isTRUE(scale_index)) scale_lop_index(index) else as.numeric(index)
+  B <- matrix(1, nrow = length(x), ncol = degree + 1L)
+  if (degree >= 1L) B[, 2L] <- x
+  if (degree >= 2L) {
+    for (k in 2:degree) {
+      B[, k + 1L] <- ((2 * k - 1) * x * B[, k] - (k - 1) * B[, k - 1L]) / k
+    }
+  }
+  colnames(B) <- paste0("L", 0:degree)
+  B
+}
+
+lop_mu <- function(theta, index, scale_index = TRUE) {
+  B <- lop_basis(index, degree = length(theta) - 1L, scale_index = scale_index)
+  as.numeric(B %*% theta)
+}
+
+lop_jac <- function(theta, index, scale_index = TRUE) {
+  lop_basis(index, degree = length(theta) - 1L, scale_index = scale_index)
+}
+
+init_lop_degree <- function(pheno, index, degree, scale_index = TRUE) {
+  y <- rowMeans(as.matrix(pheno), na.rm = TRUE)
+  finite_y <- y[is.finite(y)]
+  if (!length(finite_y)) finite_y <- 0
+  y[!is.finite(y)] <- stats::median(finite_y, na.rm = TRUE)
+  B <- lop_basis(index, degree = degree, scale_index = scale_index)
+  fit <- tryCatch(stats::lm.fit(B, y), error = function(e) NULL)
+  coef <- if (!is.null(fit) && length(fit$coefficients) == ncol(B)) {
+    fit$coefficients
+  } else {
+    rep(0, ncol(B))
+  }
+  coef[!is.finite(coef)] <- 0
+  names(coef) <- colnames(B)
+  coef
+}
+
+select_lop_degree <- function(pheno,
+                              index,
+                              criterion = c("BIC", "AIC"),
+                              degree_candidates = 1:6,
+                              scale_index = TRUE) {
+  criterion <- match.arg(criterion)
+  pheno <- as.matrix(pheno)
+  y <- rowMeans(pheno, na.rm = TRUE)
+  ok <- is.finite(y)
+  finite_y <- y[ok]
+  if (!length(finite_y)) stop("Cannot select LOP degree: phenotype mean is all NA.", call. = FALSE)
+  degree_candidates <- sort(unique(as.integer(degree_candidates)))
+  degree_candidates <- degree_candidates[is.finite(degree_candidates) & degree_candidates >= 0]
+  degree_candidates <- degree_candidates[degree_candidates < sum(ok)]
+  if (!length(degree_candidates)) degree_candidates <- 0L
+
+  fits <- lapply(degree_candidates, function(d) {
+    B <- lop_basis(index[ok], degree = d, scale_index = scale_index)
+    fit <- tryCatch(stats::lm.fit(B, y[ok]), error = function(e) NULL)
+    coef <- if (!is.null(fit) && length(fit$coefficients) == ncol(B)) fit$coefficients else rep(0, ncol(B))
+    coef[!is.finite(coef)] <- 0
+    fitted <- as.numeric(B %*% coef)
+    rss <- sum((y[ok] - fitted)^2)
+    n <- sum(ok)
+    k <- length(coef)
+    sigma2 <- max(rss / max(n, 1), .Machine$double.eps)
+    logLik <- -0.5 * n * (log(2 * pi * sigma2) + 1)
+    c(
+      degree = d,
+      npar = k,
+      rmse = sqrt(rss / max(n, 1)),
+      r2 = {
+        sst <- sum((y[ok] - mean(y[ok]))^2)
+        if (sst <= 0) NA_real_ else 1 - rss / sst
+      },
+      logLik = logLik,
+      AIC = 2 * k - 2 * logLik,
+      BIC = log(max(n, 1)) * k - 2 * logLik
+    )
+  })
+  tab <- as.data.frame(do.call(rbind, fits))
+  best_idx <- which.min(tab[[criterion]])
+  tab$selected <- seq_len(nrow(tab)) == best_idx
+  list(degree = as.integer(tab$degree[best_idx]), model_selection = tab)
+}
+
+make_lop_mean <- function(degree,
+                          criterion = "BIC",
+                          degree_candidates = 1:6,
+                          scale_index = TRUE,
+                          model_selection = NULL) {
+  degree <- as.integer(degree[1])
+  par_names <- paste0("L", 0:degree)
+  out <- list(
+    name = "lop",
+    family = "lop",
+    degree = degree,
+    criterion = criterion,
+    degree_candidates = degree_candidates,
+    scale_index = scale_index,
+    model_selection = model_selection,
+    npar = degree + 1L,
+    par_names = par_names,
+    mu = function(theta, index) lop_mu(theta, index, scale_index = scale_index),
+    jac = function(theta, index) lop_jac(theta, index, scale_index = scale_index),
+    init = function(pheno, index) init_lop_degree(pheno, index, degree = degree, scale_index = scale_index),
+    clip = function(theta_mat, index) {
+      colnames(theta_mat) <- par_names
+      theta_mat
+    }
+  )
+  class(out) <- c("mixfunmap_mean", "list")
+  out
+}
+
+mean_lop <- function(degree = "auto",
+                     criterion = c("BIC", "AIC"),
+                     degree_candidates = 1:6,
+                     scale_index = TRUE) {
+  criterion <- match.arg(criterion)
+  if (identical(degree, "auto")) {
+    out <- list(
+      name = "lop_auto",
+      auto_type = "lop",
+      family = "lop",
+      criterion = criterion,
+      degree_candidates = degree_candidates,
+      scale_index = scale_index
+    )
+    class(out) <- c("mixfunmap_mean_auto", "list")
+    return(out)
+  }
+  make_lop_mean(
+    degree = degree,
+    criterion = criterion,
+    degree_candidates = degree_candidates,
+    scale_index = scale_index
+  )
+}
+
 is_auto_mean <- function(mean) {
   inherits(mean, "mixfunmap_mean_auto")
 }
 
 validate_mean_fun <- function(mean) {
   if (!inherits(mean, "mixfunmap_mean")) {
-    stop("mean must be created by mean_gompertz(), mean_logistic(), or mean_sigmoid().", call. = FALSE)
+    stop("mean must be created by a mixFunMap mean-function constructor.", call. = FALSE)
   }
   needed <- c("name", "npar", "par_names", "mu", "jac", "init", "clip")
   missing <- needed[!vapply(needed, function(x) !is.null(mean[[x]]), logical(1))]
@@ -140,9 +290,10 @@ validate_mean_fun <- function(mean) {
 
 as_mean_fun <- function(mean = mean_gompertz()) {
   if (is.character(mean)) {
-    mean <- match.arg(mean[1], c("gompertz", "logistic", "sigmoid", "auto"))
+    mean <- match.arg(mean[1], c("gompertz", "logistic", "sigmoid", "auto", "lop"))
     if (mean == "gompertz") return(mean_gompertz())
     if (mean == "logistic") return(mean_logistic())
+    if (mean == "lop") return(mean_lop())
     return(mean_sigmoid())
   }
   if (is_auto_mean(mean)) return(mean)
@@ -153,16 +304,39 @@ resolve_mean_fun <- function(mean, pheno, index) {
   mean <- as_mean_fun(mean)
   if (!is_auto_mean(mean)) return(mean)
 
-  sel <- select_sigmoid_family(
-    pheno = pheno,
-    index = index,
-    criterion = mean$criterion,
-    tie_tol = mean$tie_tol
-  )
-  out <- sel$mean
-  out$model_selection <- sel$model_selection
-  out$selected_by <- mean$criterion
-  out
+  if (identical(mean$auto_type, "lop")) {
+    sel <- select_lop_degree(
+      pheno = pheno,
+      index = index,
+      criterion = mean$criterion,
+      degree_candidates = mean$degree_candidates,
+      scale_index = mean$scale_index
+    )
+    out <- make_lop_mean(
+      degree = sel$degree,
+      criterion = mean$criterion,
+      degree_candidates = mean$degree_candidates,
+      scale_index = mean$scale_index,
+      model_selection = sel$model_selection
+    )
+    out$selected_by <- mean$criterion
+    return(out)
+  }
+
+  if (is.null(mean$auto_type) || identical(mean$auto_type, "sigmoid")) {
+    sel <- select_sigmoid_family(
+      pheno = pheno,
+      index = index,
+      criterion = mean$criterion,
+      tie_tol = mean$tie_tol
+    )
+    out <- sel$mean
+    out$model_selection <- sel$model_selection
+    out$selected_by <- mean$criterion
+    return(out)
+  }
+
+  stop("Unsupported automatic mean-function type: ", mean$auto_type, call. = FALSE)
 }
 
 fit_mean_curve_once <- function(mean_fun, y, index) {
