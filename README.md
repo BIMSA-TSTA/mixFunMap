@@ -41,6 +41,9 @@ plot_manhattan(scan)
 plot_effect(eff)
 ```
 
+Plotting helpers return `ggplot` objects, so they can be customized or saved
+with `ggplot2::ggsave()`.
+
 `mean_sigmoid(family = "auto")` compares Gompertz and logistic mean curves
 using all samples before genome-wide scanning. Because both curves use three
 parameters, the default selection criterion is goodness of fit (`rmse`) rather

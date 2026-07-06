@@ -159,16 +159,46 @@ plot_fit <- function(fit,
   fitted <- predict_curve_matrix(fit$theta, index, mean_fun = mean_fun)
   if (is.null(samples)) samples <- seq_len(min(ncol(pheno), 25L))
   samples <- samples[samples >= 1 & samples <= ncol(pheno)]
-  ylim <- range(c(pheno[, samples, drop = FALSE], fitted[, samples, drop = FALSE]), finite = TRUE)
-  graphics::plot(index, fitted[, samples[1]], type = "n", ylim = ylim, xlab = "Index", ylab = "Phenotype", ...)
-  for (i in samples) {
-    graphics::lines(index, pheno[, i], col = observed_col)
-    graphics::lines(index, fitted[, i], col = fitted_col)
-  }
+  sample_names <- colnames(pheno) %||% paste0("sample", seq_len(ncol(pheno)))
+  obs <- data.frame(
+    index = rep(index, times = length(samples)),
+    sample = rep(sample_names[samples], each = length(index)),
+    value = as.numeric(pheno[, samples, drop = FALSE]),
+    stringsAsFactors = FALSE
+  )
+  fit_df <- data.frame(
+    index = rep(index, times = length(samples)),
+    sample = rep(sample_names[samples], each = length(index)),
+    value = as.numeric(fitted[, samples, drop = FALSE]),
+    stringsAsFactors = FALSE
+  )
+  p <- ggplot2::ggplot() +
+    ggplot2::geom_line(
+      data = obs,
+      ggplot2::aes(x = .data$index, y = .data$value, group = .data$sample),
+      colour = observed_col,
+      linewidth = 0.35,
+      alpha = 0.65
+    ) +
+    ggplot2::geom_line(
+      data = fit_df,
+      ggplot2::aes(x = .data$index, y = .data$value, group = .data$sample),
+      colour = fitted_col,
+      linewidth = 0.5,
+      alpha = 0.9
+    ) +
+    ggplot2::labs(x = "Index", y = "Phenotype")
   if (isTRUE(add_mean)) {
-    graphics::lines(index, rowMeans(fitted, na.rm = TRUE), col = "black", lwd = 2)
+    mean_df <- data.frame(index = index, value = rowMeans(fitted, na.rm = TRUE))
+    p <- p +
+      ggplot2::geom_line(
+        data = mean_df,
+        ggplot2::aes(x = .data$index, y = .data$value),
+        colour = "black",
+        linewidth = 0.9
+      )
   }
-  invisible(list(index = index, fitted = fitted, samples = samples))
+  p
 }
 
 plot_qq <- function(scan,
@@ -178,9 +208,11 @@ plot_qq <- function(scan,
   if (!length(p)) stop("No valid p-values to plot.", call. = FALSE)
   obs <- -log10(sort(p))
   exp <- -log10(stats::ppoints(length(p)))
-  graphics::plot(exp, obs, xlab = "Expected -log10(p)", ylab = "Observed -log10(p)", ...)
-  graphics::abline(0, 1, col = "red", lty = 2)
-  invisible(data.frame(expected = exp, observed = obs))
+  df <- data.frame(expected = exp, observed = obs)
+  ggplot2::ggplot(df, ggplot2::aes(x = .data$expected, y = .data$observed)) +
+    ggplot2::geom_point(size = 1.6, alpha = 0.75) +
+    ggplot2::geom_abline(slope = 1, intercept = 0, colour = "red", linetype = 2) +
+    ggplot2::labs(x = "Expected -log10(p)", y = "Observed -log10(p)")
 }
 
 plot_manhattan <- function(scan,
@@ -196,14 +228,65 @@ plot_manhattan <- function(scan,
     pos_col <- intersect(c("pos", "position", "bp"), names(map))[1]
     if (!is.na(pos_col) && nrow(map) >= length(p)) x <- as.numeric(map[[pos_col]][seq_along(p)])
   }
-  graphics::plot(x, y, xlab = "Marker", ylab = "-log10(p)", pch = 20, ...)
-  invisible(data.frame(marker = rownames(scan$beta) %||% as.character(seq_along(p)), x = x, logp = y))
+  df <- data.frame(
+    marker = rownames(scan$beta) %||% as.character(seq_along(p)),
+    x = x,
+    logp = y,
+    stringsAsFactors = FALSE
+  )
+  if (!is.null(map)) {
+    chr_col <- intersect(c("chr", "chrom", "chromosome"), names(map))[1]
+    if (!is.na(chr_col) && nrow(map) >= length(p)) df$chr <- as.factor(map[[chr_col]][seq_along(p)])
+  }
+  p_obj <- ggplot2::ggplot(df, ggplot2::aes(x = .data$x, y = .data$logp))
+  if ("chr" %in% names(df)) {
+    p_obj <- p_obj + ggplot2::geom_point(ggplot2::aes(colour = .data$chr), size = 1.2, alpha = 0.8)
+  } else {
+    p_obj <- p_obj + ggplot2::geom_point(size = 1.2, alpha = 0.8)
+  }
+  p_obj + ggplot2::labs(x = "Marker", y = "-log10(p)", colour = "Chr")
 }
 
 plot_effect <- function(effect,
                         ...) {
   curve <- effect$effect_curve
-  graphics::plot(curve$index, curve$effect, type = "l", xlab = "Index", ylab = "Dynamic effect", ...)
-  graphics::abline(h = 0, col = "grey70", lty = 2)
-  invisible(curve)
+  if ("component" %in% names(curve)) {
+    ggplot2::ggplot(curve, ggplot2::aes(x = .data$index, y = .data$effect, colour = .data$component)) +
+      ggplot2::geom_hline(yintercept = 0, colour = "grey70", linetype = 2) +
+      ggplot2::geom_line(linewidth = 0.8) +
+      ggplot2::labs(x = "Index", y = "Dynamic effect", colour = "Component")
+  } else {
+    ggplot2::ggplot(curve, ggplot2::aes(x = .data$index, y = .data$effect)) +
+      ggplot2::geom_hline(yintercept = 0, colour = "grey70", linetype = 2) +
+      ggplot2::geom_line(linewidth = 0.8, colour = "#1f77b4") +
+      ggplot2::labs(x = "Index", y = "Dynamic effect")
+  }
+}
+
+plot_effect_heatmap <- function(effect_list,
+                                value = c("effect", "abs_effect")) {
+  value <- match.arg(value)
+  if (inherits(effect_list, "mixfunmap_effect")) effect_list <- list(effect_list)
+  if (!is.list(effect_list) || !length(effect_list)) {
+    stop("effect_list must be a mixfunmap_effect object or a non-empty list of them.", call. = FALSE)
+  }
+  df <- do.call(rbind, lapply(seq_along(effect_list), function(i) {
+    eff <- effect_list[[i]]
+    curve <- eff$effect_curve
+    if ("component" %in% names(curve)) {
+      curve <- curve[curve$component %in% c("diff", "effect"), , drop = FALSE]
+      if (!nrow(curve)) curve <- eff$effect_curve
+    }
+    data.frame(
+      snp = eff$snp %||% paste0("effect", i),
+      index = curve$index,
+      effect = curve$effect,
+      stringsAsFactors = FALSE
+    )
+  }))
+  df$fill_value <- if (value == "abs_effect") abs(df$effect) else df$effect
+  ggplot2::ggplot(df, ggplot2::aes(x = .data$index, y = .data$snp, fill = .data$fill_value)) +
+    ggplot2::geom_tile() +
+    ggplot2::scale_fill_gradient2(low = "#2166ac", mid = "white", high = "#b2182b", midpoint = 0) +
+    ggplot2::labs(x = "Index", y = "SNP", fill = value)
 }
