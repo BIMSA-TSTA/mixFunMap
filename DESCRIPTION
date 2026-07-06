@@ -1,0 +1,26 @@
+Package: mixFunMap
+Type: Package
+Title: Mixed Functional Mapping for Dynamic Traits
+Version: 0.0.1
+Authors@R:
+    person("mixFunMap", "Developers", role = c("aut", "cre"),
+           email = "maintainer@example.com")
+Author: mixFunMap Developers
+Maintainer: mixFunMap Developers <maintainer@example.com>
+Description: Provides prototype tools for Q+K mixed functional mapping of
+    dynamic traits using Gompertz curves, P3D variance reuse, and Wald tests.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.2
+Imports:
+    Matrix,
+    parallel,
+    Rcpp,
+    stats
+LinkingTo:
+    Rcpp,
+    RcppArmadillo
+Suggests:
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3

@@ -1,0 +1,12 @@
+.Rhistory
+.RData
+.Ruserdata
+.Rproj.user/
+
+src/*.o
+src/*.dll
+src/*.so
+src/*.dylib
+
+*.Rcheck/
+.DS_Store
