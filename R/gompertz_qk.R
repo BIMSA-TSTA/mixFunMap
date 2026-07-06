@@ -139,8 +139,40 @@ build_V <- function(Zstar, K, tau2, Sigma) {
   V1 + as.matrix(V2)
 }
 
-reml_nll <- function(var_vec, ytil, Xstar, Zstar, K, n, n_time, p) {
-  if (exists("reml_nll_dense_cpp", mode = "function")) {
+make_resid_sigma <- function(phi, gamma, n_time, resid_cov = NULL) {
+  kind <- resid_cov$kind %||% "sad1"
+  if (kind == "sad1_sum") {
+    phi <- rep(phi, length.out = 2L)
+    gamma <- rep(gamma, length.out = 2L)
+    return((gamma[1]^2) * sad1_base(phi[1], n_time) + (gamma[2]^2) * sad1_base(phi[2], n_time))
+  }
+  if (kind == "sad1_shared_sum") {
+    phi <- phi[1]
+    gamma <- gamma[1]
+    return(2 * (gamma^2) * sad1_base(phi, n_time))
+  }
+  (gamma[1]^2) * sad1_base(phi[1], n_time)
+}
+
+parse_var_vec <- function(var_vec, p, resid_cov = NULL) {
+  kind <- resid_cov$kind %||% "sad1"
+  if (kind == "sad1_sum") {
+    phi <- c(stats::plogis(var_vec[1]), stats::plogis(var_vec[3]))
+    phi <- pmin(pmax(phi, 1e-4), 0.98)
+    gamma <- exp(c(var_vec[2], var_vec[4]))
+    tau_start <- 5L
+  } else {
+    phi <- min(max(stats::plogis(var_vec[1]), 1e-4), 0.98)
+    gamma <- exp(var_vec[2])
+    tau_start <- 3L
+  }
+  tau2 <- exp(var_vec[seq.int(tau_start, tau_start + p - 1L)])
+  list(phi = phi, gamma = gamma, tau2 = tau2, tau_start = tau_start)
+}
+
+reml_nll <- function(var_vec, ytil, Xstar, Zstar, K, n, n_time, p, resid_cov = NULL) {
+  kind <- resid_cov$kind %||% "sad1"
+  if (kind == "sad1" && exists("reml_nll_dense_cpp", mode = "function")) {
     val_cpp <- tryCatch(
       reml_nll_dense_cpp(
         var_vec = var_vec,
@@ -157,13 +189,11 @@ reml_nll <- function(var_vec, ytil, Xstar, Zstar, K, n, n_time, p) {
   }
 
   Xstar <- as.matrix(Xstar)
-  phi <- stats::plogis(var_vec[1])
-  phi <- min(max(phi, 1e-4), 0.98)
-  gamma <- exp(var_vec[2])
-  tau2 <- exp(var_vec[seq.int(3, 2 + p)])
-
-  S <- sad1_base(phi, n_time)
-  Sigma <- (gamma^2) * S
+  parsed <- parse_var_vec(var_vec, p = p, resid_cov = resid_cov)
+  phi <- parsed$phi
+  gamma <- parsed$gamma
+  tau2 <- parsed$tau2
+  Sigma <- make_resid_sigma(phi, gamma, n_time, resid_cov = resid_cov)
 
   val <- tryCatch({
     V <- build_V(Zstar, K, tau2, Sigma)
@@ -192,11 +222,11 @@ reml_nll <- function(var_vec, ytil, Xstar, Zstar, K, n, n_time, p) {
   if (!is.finite(val)) 1e30 else val
 }
 
-solve_lmm_R_dense <- function(ytil, Xstar, Zstar, K, phi, gamma, tau2, n_time) {
+solve_lmm_R_dense <- function(ytil, Xstar, Zstar, K, phi, gamma, tau2, n_time, resid_cov = NULL) {
   tryCatch({
     Xstar <- as.matrix(Xstar)
     p <- length(tau2)
-    Sigma <- (gamma^2) * sad1_base(phi, n_time)
+    Sigma <- make_resid_sigma(phi, gamma, n_time, resid_cov = resid_cov)
     V <- build_V(Zstar, K, tau2, Sigma)
     V <- V + diag(1e-8, nrow(V))
     cholV <- chol(V)
@@ -231,12 +261,14 @@ solve_lmm <- function(ytil,
                       tau2,
                       n_time,
                       solver = c("henderson", "cpp_dense", "R_dense"),
-                      fallback = TRUE) {
+                      fallback = TRUE,
+                      resid_cov = NULL) {
   solver <- match.arg(solver)
   Xstar_mat <- as.matrix(Xstar)
   ytil_vec <- as.numeric(ytil)
+  can_use_cpp <- is.null(resid_cov) || identical(resid_cov$kind %||% "sad1", "sad1")
 
-  if (solver == "henderson" && exists("solve_lmm_henderson_cpp", mode = "function")) {
+  if (can_use_cpp && solver == "henderson" && exists("solve_lmm_henderson_cpp", mode = "function")) {
     out <- tryCatch(
       solve_lmm_henderson_cpp(
         y = ytil_vec,
@@ -257,7 +289,7 @@ solve_lmm <- function(ytil,
     if (!isTRUE(fallback)) return(out)
   }
 
-  if (solver %in% c("henderson", "cpp_dense") && exists("solve_lmm_dense_cpp", mode = "function")) {
+  if (can_use_cpp && solver %in% c("henderson", "cpp_dense") && exists("solve_lmm_dense_cpp", mode = "function")) {
     out <- tryCatch(
       solve_lmm_dense_cpp(
         y = ytil_vec,
@@ -278,7 +310,7 @@ solve_lmm <- function(ytil,
     if (!isTRUE(fallback) || solver == "cpp_dense") return(out)
   }
 
-  out <- solve_lmm_R_dense(ytil_vec, Xstar_mat, Zstar, K, phi, gamma, tau2, n_time)
+  out <- solve_lmm_R_dense(ytil_vec, Xstar_mat, Zstar, K, phi, gamma, tau2, n_time, resid_cov = resid_cov)
   out$solver <- "R_dense"
   out
 }
@@ -362,7 +394,8 @@ fit_curve_param_LMM <- function(pheno,
                                 reml_every = 1L,
                                 reml_stop_after = Inf,
                                 solver = c("henderson", "cpp_dense", "R_dense"),
-                                mean_fun = mean_gompertz()) {
+                                mean_fun = mean_gompertz(),
+                                resid_cov = NULL) {
   solver <- match.arg(solver)
   mean_fun <- validate_mean_fun(mean_fun)
   pheno <- as.matrix(pheno)
@@ -389,8 +422,23 @@ fit_curve_param_LMM <- function(pheno,
   colnames(theta_mat) <- mean_fun$par_names
   theta_mat <- mean_fun$clip(theta_mat, t)
 
-  phi <- min(max(var_init$phi, 1e-4), 0.98)
-  gamma <- min(max(var_init$gamma, 1e-4), 10)
+  phi0 <- var_init$phi %||% var_init$phi1 %||% 0.8
+  gamma0 <- var_init$gamma %||% var_init$gamma1 %||% 0.1
+  phi <- min(max(phi0[1], 1e-4), 0.98)
+  gamma <- min(max(gamma0[1], 1e-4), 10)
+  resid_kind <- resid_cov$kind %||% "sad1"
+  if (resid_kind == "sad1_sum") {
+    phi <- c(
+      var_init$phi1 %||% phi,
+      var_init$phi2 %||% phi
+    )
+    phi <- pmin(pmax(phi, 1e-4), 0.98)
+    gamma <- c(
+      var_init$gamma1 %||% gamma,
+      var_init$gamma2 %||% gamma
+    )
+    gamma <- pmin(pmax(gamma, 1e-4), 10)
+  }
   if (is.null(var_init$tau2)) var_init$tau2 <- rep(0.2, p)
   if (length(var_init$tau2) < p) var_init$tau2 <- rep(var_init$tau2, length.out = p)
   tau2 <- pmin(pmax(var_init$tau2, 1e-6), 50)
@@ -419,7 +467,15 @@ fit_curve_param_LMM <- function(pheno,
     do_reml <- !fix_var && (it == 1L || (it <= reml_stop_after && ((it - 1L) %% reml_every == 0L)))
     if (do_reml) {
       t_reml <- proc.time()[["elapsed"]]
-      v0 <- c(stats::qlogis(phi), log(gamma), log(tau2))
+      if (resid_kind == "sad1_sum") {
+        v0 <- c(stats::qlogis(phi[1]), log(gamma[1]), stats::qlogis(phi[2]), log(gamma[2]), log(tau2))
+        lower <- c(stats::qlogis(1e-4), log(1e-4), stats::qlogis(1e-4), log(1e-4), rep(log(1e-6), p))
+        upper <- c(stats::qlogis(0.98), log(10), stats::qlogis(0.98), log(10), rep(log(50), p))
+      } else {
+        v0 <- c(stats::qlogis(phi[1]), log(gamma[1]), log(tau2))
+        lower <- c(stats::qlogis(1e-4), log(1e-4), rep(log(1e-6), p))
+        upper <- c(stats::qlogis(0.98), log(10), rep(log(50), p))
+      }
       opt <- tryCatch({
         stats::optim(
           par = v0,
@@ -431,18 +487,19 @@ fit_curve_param_LMM <- function(pheno,
           n = n,
           n_time = n_time,
           p = p,
+          resid_cov = resid_cov,
           method = "L-BFGS-B",
-          lower = c(stats::qlogis(1e-4), log(1e-4), rep(log(1e-6), p)),
-          upper = c(stats::qlogis(0.98), log(10), rep(log(50), p)),
+          lower = lower,
+          upper = upper,
           control = list(maxit = max_reml_optim)
         )
       }, error = function(e) NULL)
 
       if (!is.null(opt) && is.list(opt) && all(is.finite(opt$par))) {
-        vhat <- opt$par
-        phi <- min(max(stats::plogis(vhat[1]), 1e-4), 0.98)
-        gamma <- min(max(exp(vhat[2]), 1e-4), 10)
-        tau2 <- pmin(pmax(exp(vhat[seq.int(3, 2 + p)]), 1e-6), 50)
+        parsed <- parse_var_vec(opt$par, p = p, resid_cov = resid_cov)
+        phi <- parsed$phi
+        gamma <- parsed$gamma
+        tau2 <- pmin(pmax(parsed$tau2, 1e-6), 50)
         if (fix_tau3 && p >= 3) tau2[3] <- 1e-6
       } else if (isTRUE(verbose)) {
         message(sprintf("[outer %d] REML optimization failed; reusing previous variance parameters.", it))
@@ -451,7 +508,11 @@ fit_curve_param_LMM <- function(pheno,
     }
 
     t_solve <- proc.time()[["elapsed"]]
-    sol <- solve_lmm(ytil, Xstar, Zstar, K, phi, gamma, tau2, n_time, solver = solver)
+    sol <- solve_lmm(
+      ytil, Xstar, Zstar, K, phi, gamma, tau2, n_time,
+      solver = solver,
+      resid_cov = resid_cov
+    )
     timing["solve_sec"] <- timing["solve_sec"] + proc.time()[["elapsed"]] - t_solve
     if (is.null(sol) || !isTRUE(sol$ok)) {
       return(list(
@@ -477,8 +538,12 @@ fit_curve_param_LMM <- function(pheno,
 
     if (isTRUE(verbose)) {
       message(sprintf(
-        "[outer %d] phi=%.4f gamma=%.4f tau2=(%s) dtheta=%.3e",
-        it, phi, gamma, paste(sprintf("%.6f", tau2), collapse = ","), dtheta
+        "[outer %d] phi=(%s) gamma=(%s) tau2=(%s) dtheta=%.3e",
+        it,
+        paste(sprintf("%.4f", phi), collapse = ","),
+        paste(sprintf("%.4f", gamma), collapse = ","),
+        paste(sprintf("%.6f", tau2), collapse = ","),
+        dtheta
       ))
     }
 
@@ -524,6 +589,7 @@ qkfunmap_null <- function(pheno,
                           reml_stop_after = NULL,
                           solver = c("henderson", "cpp_dense", "R_dense"),
                           mean = mean_gompertz(),
+                          resid_cov = NULL,
                           ...) {
   solver <- match.arg(solver)
   pheno <- as.matrix(pheno)
@@ -563,6 +629,7 @@ qkfunmap_null <- function(pheno,
     reml_stop_after = reml_stop_after,
     solver = solver,
     mean_fun = mean_fun,
+    resid_cov = resid_cov,
     ...
   )
   fit$Xfix <- Xnull
@@ -582,6 +649,7 @@ qkfunmap_null <- function(pheno,
   fit$reml_stop_after <- reml_stop_after
   fit$solver <- solver
   fit$mean <- mean_fun
+  fit$resid_cov <- resid_cov
   class(fit) <- c("mixfunmap_null", "list")
   fit
 }
@@ -621,7 +689,8 @@ compute_snp_wald <- function(pheno, t, Xfix, K, fit_obj, mean_fun = NULL) {
     sol <- solve_lmm(
       lin$ytil, lin$Xstar, lin$Zstar, K,
       fit_obj$phi, fit_obj$gamma, fit_obj$tau2, n_time,
-      solver = fit_obj$solver %||% "henderson"
+      solver = fit_obj$solver %||% "henderson",
+      resid_cov = fit_obj$resid_cov %||% NULL
     )
     if (!isTRUE(sol$ok)) return(NULL)
   }
@@ -678,6 +747,20 @@ wald_test_snp <- function(pheno,
   )
 
   fit1 <- tryCatch({
+    resid_kind <- fit_null$resid_cov$kind %||% "sad1"
+    var_init_snp <- if (identical(resid_kind, "sad1_sum")) {
+      list(
+        phi = fit_null$phi[1],
+        gamma = fit_null$gamma[1],
+        phi1 = fit_null$phi[1],
+        gamma1 = fit_null$gamma[1],
+        phi2 = fit_null$phi[2],
+        gamma2 = fit_null$gamma[2],
+        tau2 = fit_null$tau2
+      )
+    } else {
+      list(phi = fit_null$phi[1], gamma = fit_null$gamma[1], tau2 = fit_null$tau2)
+    }
     fit_curve_param_LMM(
       pheno = pheno,
       t = t,
@@ -685,13 +768,14 @@ wald_test_snp <- function(pheno,
       K = K,
       max_outer = max_outer_snp,
       fix_var = TRUE,
-      var_init = list(phi = fit_null$phi, gamma = fit_null$gamma, tau2 = fit_null$tau2),
+      var_init = var_init_snp,
       theta_init = fit_null$theta,
       verbose = verbose,
       damp_alpha = damp_alpha,
       fix_tau3 = fix_tau3,
       solver = solver,
-      mean_fun = mean_fun
+      mean_fun = mean_fun,
+      resid_cov = fit_null$resid_cov %||% NULL
     )
   }, error = function(e) NULL)
 
@@ -761,7 +845,8 @@ scan_snp_QK <- function(snp_mat,
                         fix_tau3 = TRUE,
                         fit_null = NULL,
                         solver = c("henderson", "cpp_dense", "R_dense"),
-                        mean = mean_gompertz()) {
+                        mean = mean_gompertz(),
+                        resid_cov = NULL) {
   solver <- match.arg(solver)
   pheno <- as.matrix(pheno)
   snp_mat <- as.matrix(snp_mat)
@@ -785,11 +870,15 @@ scan_snp_QK <- function(snp_mat,
       damp_alpha = damp_alpha,
       fix_tau3 = fix_tau3,
       solver = solver,
-      mean = mean_fun
+      mean = mean_fun,
+      resid_cov = resid_cov
     )
   }
   if (!is.null(fit_null$mean)) {
     mean_fun <- validate_mean_fun(fit_null$mean)
+  }
+  if (!is.null(fit_null$resid_cov)) {
+    resid_cov <- fit_null$resid_cov
   }
 
   if (!isTRUE(fit_null$usable)) {
@@ -834,11 +923,13 @@ scan_snp_QK <- function(snp_mat,
         "gompertz_mu", "gompertz_jac", "init_gompertz", "sad1_base", "stabilize_kinship",
         "logistic_mu", "logistic_jac", "init_logistic", "clip_logistic",
         "mean_gompertz", "mean_logistic", "validate_mean_fun", "empty_wald_result",
+        "scale_lop_index", "lop_basis", "lop_mu", "lop_jac", "split_diff_theta",
+        "make_resid_sigma", "parse_var_vec",
         "build_Xstar", "build_Zstar", "build_ytil", "build_linearized_mats", "build_V", "solve_lmm",
         "solve_lmm_R_dense", "vec_to_B", "update_theta", "clip_theta", "fit_curve_param_LMM",
         "make_Xfix", "compute_snp_wald", "wald_test_snp", "pheno", "t",
         "Q", "K", "fit_null", "max_outer_snp", "include_intercept",
-        "damp_alpha", "fix_tau3", "snp_mat", "solver", "mean_fun", "%||%"
+        "damp_alpha", "fix_tau3", "snp_mat", "solver", "mean_fun", "resid_cov", "%||%"
       ),
       envir = environment()
     )

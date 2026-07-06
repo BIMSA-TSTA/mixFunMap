@@ -15,9 +15,11 @@
 \alias{mean_sigmoid}
 \alias{lop_basis}
 \alias{mean_lop}
+\alias{mean_sigmoid_diff}
 \alias{sad1_base}
 \alias{get_SAD1_base}
 \alias{fit_mixfunmap}
+\alias{fit_mixfunmap_diff}
 \alias{scan_mixfunmap}
 \alias{estimate_effect}
 \alias{plot_fit}
@@ -25,6 +27,7 @@
 \alias{plot_manhattan}
 \alias{plot_effect}
 \alias{plot_effect_heatmap}
+\alias{plot_diff_fit}
 \alias{qkfunmap_null}
 \alias{qkfunmap_scan}
 \alias{scan_snp_QK}
@@ -45,10 +48,11 @@ Prototype functions for Q+K mixed functional mapping of dynamic traits. The
 package now exposes a high-level fit-scan-effect workflow around modular mean
 functions. The current implementation includes SNP preprocessing, VanRaden
 kinship, Gompertz and logistic mean curves, automatic sigmoid-family selection,
-Legendre orthogonal polynomial flexible trajectories, P3D-style SNP scanning,
-Wald testing, C++ dense and Henderson mixed-model-equation solvers, dynamic
-effect summaries, ggplot2 plotting helpers, and simulation helpers for relaxed
-type I error and power benchmarks.
+Legendre orthogonal polynomial flexible trajectories, two-environment sigmoid
+difference curves, P3D-style SNP scanning, Wald testing, C++ dense and
+Henderson mixed-model-equation solvers, dynamic effect summaries, ggplot2
+plotting helpers, and simulation helpers for relaxed type I error and power
+benchmarks.
 }
 \details{
 This is an early development package refactored from the working scripts in

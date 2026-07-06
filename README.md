@@ -68,6 +68,35 @@ fit_lop <- fit_mixfunmap(
 LOP degree selection is based on the population-average trajectory and is fixed
 before SNP scanning. It is not re-selected marker by marker.
 
+## Two-environment sigmoid difference
+
+For plasticity or treatment-response traits measured in two environments:
+
+```r
+fit_diff <- fit_mixfunmap_diff(
+  pheno_env1 = y_control,
+  pheno_env2 = y_treatment,
+  index = time,
+  Q = Q,
+  K = K,
+  mean = mean_sigmoid_diff(family = "auto"),
+  cov_model = "sad1_sum",
+  verbose = FALSE
+)
+
+scan_diff <- scan_mixfunmap(fit_diff, geno, max_outer_snp = 2)
+eff_diff <- estimate_effect(scan_diff, snp = "top")
+
+plot_diff_fit(fit_diff)
+plot_effect(eff_diff)
+```
+
+The difference module compares only `gompertz + gompertz` against
+`logistic + logistic` when `family = "auto"`. Mixed families across
+environments are intentionally not supported in the first implementation.
+The default residual model for the difference curve is
+`Sigma_D = Sigma_env1 + Sigma_env2`.
+
 ## Simulation quick start
 
 ```r
