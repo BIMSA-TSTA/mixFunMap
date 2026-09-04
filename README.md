@@ -57,7 +57,7 @@ lop_bic <- mean_lop(degree = "auto", criterion = "BIC")
 Sigmoid families are selected explicitly. Automatic logistic-versus-Gompertz
 selection is intentionally not part of the manuscript-aligned API.
 
-## Single-environment analysis
+## Single environment analysis
 
 ```r
 fit <- fit_mixfunmap(
@@ -101,7 +101,7 @@ scan_contrast <- scan_mixfunmap(
 `test = "p3d_lrt"` and `qkfunmap_scan()` remain available for the manuscript
 simulation/reproduction workflow. Wald scanning is the primary public path.
 
-## User-defined mean and Jacobian
+## User defined mean and Jacobian
 
 Use `mean_custom()` when the required trajectory is not one of the built-in
 families. The mean and Jacobian must use the same parameter order declared in
@@ -136,7 +136,7 @@ must return a matrix with unchanged dimensions. Custom mean closures used in a
 multicore scan must be serializable. The current joint two-environment model is
 restricted to the built-in logistic mean.
 
-## Joint two-environment GxE analysis
+## Joint two environment GxE analysis
 
 The joint model fits separate logistic parameters for both environments and
 tests the three-parameter hypothesis
