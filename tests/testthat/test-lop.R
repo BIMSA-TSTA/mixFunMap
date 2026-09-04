@@ -4,8 +4,8 @@ test_that("lop_basis returns expected dimensions and low-order terms", {
   expect_equal(dim(B), c(length(index), 4L))
   expect_equal(colnames(B), paste0("L", 0:3))
   expect_true(all(abs(B[, 1] - 1) < 1e-12))
-  expect_equal(B[1, 2], -1)
-  expect_equal(B[nrow(B), 2], 1)
+  expect_equal(unname(B[1, 2]), -1)
+  expect_equal(unname(B[nrow(B), 2]), 1)
 })
 
 test_that("mean_lop resolves automatic degree selection on a mean curve", {

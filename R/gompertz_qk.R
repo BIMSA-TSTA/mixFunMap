@@ -1,51 +1,54 @@
 gompertz_mu <- function(theta, time) {
   A <- max(theta[1], 1e-8)
-  um <- max(theta[2], 1e-8)
-  lam <- theta[3]
+  k <- max(theta[2], 1e-8)
+  t0 <- theta[3]
 
-  eta <- (4 * um * (lam - time) / A) + 2
+  eta <- -k * (time - t0)
   eta <- pmin(pmax(eta, -60), 60)
-  A / (1 + exp(eta))
+  z <- exp(eta)
+  A * exp(-z)
 }
 
 gompertz_jac <- function(theta, time) {
   A <- max(theta[1], 1e-8)
-  um <- max(theta[2], 1e-8)
-  lam <- theta[3]
+  k <- max(theta[2], 1e-8)
+  t0 <- theta[3]
 
-  eta <- (4 * um * (lam - time) / A) + 2
+  eta <- -k * (time - t0)
   eta <- pmin(pmax(eta, -60), 60)
-  s <- exp(eta)
-  den <- 1 + s
-  den2 <- den^2
+  z <- exp(eta)
+  mu <- A * exp(-z)
 
-  dA <- 1 / den + (s / den2) * (4 * um * (lam - time) / A)
-  dum <- -(s / den2) * (4 * (lam - time))
-  dlam <- -(s / den2) * (4 * um)
-  cbind(A = dA, um = dum, lam = dlam)
+  dA <- exp(-z)
+  dK <- mu * (time - t0) * z
+  dT0 <- -mu * k * z
+  cbind(A = dA, K = dK, T0 = dT0)
 }
 
-sad1_base <- function(phi, n_time) {
-  phi <- min(max(phi, 1e-4), 0.98)
+sad1_base <- function(phi, n_time, phi_upper = 0.98) {
+  phi_upper <- min(max(as.numeric(phi_upper)[1], 0.5), 10)
+  phi <- min(max(phi, 1e-4), phi_upper)
   sigma <- matrix(0, n_time, n_time)
-  diag(sigma) <- vapply(seq_len(n_time), function(i) {
-    (1 - phi^(2 * i)) / (1 - phi^2)
-  }, numeric(1))
-
-  if (n_time > 1) {
-    sigma[lower.tri(sigma)] <- unlist(lapply(seq_len(n_time - 1), function(i) {
-      phi^seq_len(n_time - i) * diag(sigma)[i]
-    }), use.names = FALSE)
+  innovation_variance <- numeric(n_time)
+  innovation_variance[1] <- 1
+  if (n_time > 1L) {
+    for (i in 2:n_time) {
+      innovation_variance[i] <- phi^2 * innovation_variance[i - 1L] + 1
+    }
   }
-  sigma[upper.tri(sigma)] <- t(sigma)[upper.tri(sigma)]
+  for (i in seq_len(n_time)) {
+    for (j in i:n_time) {
+      sigma[i, j] <- sigma[j, i] <- phi^(j - i) * innovation_variance[i]
+    }
+  }
   sigma
 }
 
-get_SAD1_base <- sad1_base
-
 init_gompertz <- function(pheno, time) {
   mean0 <- rowMeans(pheno, na.rm = TRUE)
-  mean0[!is.finite(mean0)] <- stats::median(mean0[is.finite(mean0)], na.rm = TRUE)
+  finite_mean <- mean0[is.finite(mean0)]
+  if (!length(finite_mean)) finite_mean <- 1
+  mean0[!is.finite(mean0)] <- stats::median(finite_mean, na.rm = TRUE)
 
   dt <- diff(time)
   dm <- diff(mean0)
@@ -57,9 +60,9 @@ init_gompertz <- function(pheno, time) {
   if (!is.finite(A)) A <- 1
   A <- max(A, 1e-4)
 
-  um <- max(slope, na.rm = TRUE)
-  if (!is.finite(um)) um <- 1e-3
-  um <- max(um, 1e-4)
+  max_slope <- max(slope, na.rm = TRUE)
+  if (!is.finite(max_slope)) max_slope <- A / max(diff(range(time)), 1)
+  k <- max(exp(1) * max_slope / A, 1e-4)
 
   slope_for_idx <- slope
   slope_for_idx[!is.finite(slope_for_idx)] <- -Inf
@@ -69,29 +72,197 @@ init_gompertz <- function(pheno, time) {
   }
   idx <- min(max(idx, 1), length(time))
 
-  lam <- time[idx] - mean0[idx] / um
-  if (!is.finite(lam)) lam <- stats::median(time)
+  next_idx <- min(idx + 1L, length(time))
+  t0 <- mean(c(time[idx], time[next_idx]))
+  if (!is.finite(t0)) t0 <- stats::median(time)
 
-  c(A = A, um = um, lam = lam)
+  c(A = A, K = k, T0 = t0)
 }
 
-get_initial_par <- init_gompertz
+validate_fixed_effect_mask <- function(fixed_effect_mask, Xfix, mean_fun) {
+  mean_fun <- validate_mean_fun(mean_fun)
+  Xfix <- as.matrix(Xfix)
+  c_dim <- ncol(Xfix)
+  p <- mean_fun$npar
 
-build_Xstar <- function(J_list, Xfix) {
+  if (is.null(fixed_effect_mask)) {
+    fixed_effect_mask <- matrix(TRUE, nrow = c_dim, ncol = p)
+  } else {
+    if (!is.matrix(fixed_effect_mask) || !is.logical(fixed_effect_mask)) {
+      stop("fixed_effect_mask must be a logical matrix.", call. = FALSE)
+    }
+    if (!identical(dim(fixed_effect_mask), c(c_dim, p))) {
+      stop(
+        "fixed_effect_mask must have dimensions ncol(Xfix) x mean$npar (",
+        c_dim, " x ", p, ").",
+        call. = FALSE
+      )
+    }
+    if (anyNA(fixed_effect_mask)) {
+      stop("fixed_effect_mask cannot contain NA.", call. = FALSE)
+    }
+  }
+
+  rownames(fixed_effect_mask) <- colnames(Xfix) %||% paste0("X", seq_len(c_dim))
+  colnames(fixed_effect_mask) <- mean_fun$par_names
+  if (!any(fixed_effect_mask)) {
+    stop("fixed_effect_mask must retain at least one fixed-effect coefficient.", call. = FALSE)
+  }
+  fixed_effect_mask
+}
+
+fixed_effect_coefficient_map <- function(Xfix, mean_fun, fixed_effect_mask = NULL) {
+  mean_fun <- validate_mean_fun(mean_fun)
+  Xfix <- as.matrix(Xfix)
+  mask <- validate_fixed_effect_mask(fixed_effect_mask, Xfix, mean_fun)
+  c_dim <- ncol(Xfix)
+  p <- mean_fun$npar
+  out <- data.frame(
+    full_index = seq_len(c_dim * p),
+    covariate = rep(rownames(mask), times = p),
+    parameter = rep(colnames(mask), each = c_dim),
+    active = as.vector(mask),
+    stringsAsFactors = FALSE
+  )
+  out$active_index <- NA_integer_
+  out$active_index[out$active] <- seq_len(sum(out$active))
+  out
+}
+
+resolve_snp_effect_parameters <- function(mean_fun, snp_effect_parameters = NULL) {
+  mean_fun <- validate_mean_fun(mean_fun)
+  available <- mean_fun$par_names
+  if (is.null(snp_effect_parameters)) return(available)
+  if (!is.character(snp_effect_parameters) || !length(snp_effect_parameters)) {
+    stop("snp_effect_parameters must be NULL or a non-empty character vector.", call. = FALSE)
+  }
+  if (anyNA(snp_effect_parameters) || any(!nzchar(snp_effect_parameters))) {
+    stop("snp_effect_parameters cannot contain NA or empty names.", call. = FALSE)
+  }
+  if (anyDuplicated(snp_effect_parameters)) {
+    stop("snp_effect_parameters must contain unique parameter names.", call. = FALSE)
+  }
+  unknown <- setdiff(snp_effect_parameters, available)
+  if (length(unknown)) {
+    stop(
+      "Unknown snp_effect_parameters: ", paste(unknown, collapse = ", "),
+      ". Available parameters: ", paste(available, collapse = ", "), ".",
+      call. = FALSE
+    )
+  }
+  available[available %in% snp_effect_parameters]
+}
+
+resolve_snp_contrast <- function(mean_fun,
+                                 effect_parameters,
+                                 snp_contrast = NULL,
+                                 tolerance = 1e-10) {
+  mean_fun <- validate_mean_fun(mean_fun)
+  effect_parameters <- resolve_snp_effect_parameters(
+    mean_fun, effect_parameters
+  )
+  if (is.null(snp_contrast)) return(NULL)
+
+  if (!is.numeric(snp_contrast)) {
+    stop("snp_contrast must be a numeric matrix.", call. = FALSE)
+  }
+
+  snp_contrast <- as.matrix(snp_contrast)
+  storage.mode(snp_contrast) <- "double"
+  if (!nrow(snp_contrast) || ncol(snp_contrast) != length(effect_parameters)) {
+    stop(
+      "snp_contrast must have one column per active SNP-effect parameter (",
+      length(effect_parameters), ").",
+      call. = FALSE
+    )
+  }
+  if (any(!is.finite(snp_contrast))) {
+    stop("snp_contrast must contain only finite values.", call. = FALSE)
+  }
+  contrast_rank <- qr(snp_contrast, tol = tolerance)$rank
+  if (contrast_rank != nrow(snp_contrast)) {
+    stop("snp_contrast rows must be linearly independent.", call. = FALSE)
+  }
+  if (is.null(colnames(snp_contrast))) {
+    colnames(snp_contrast) <- effect_parameters
+  } else if (!identical(colnames(snp_contrast), effect_parameters)) {
+    stop(
+      "snp_contrast columns must match the canonical active parameter order: ",
+      paste(effect_parameters, collapse = ", "), ".",
+      call. = FALSE
+    )
+  }
+  snp_contrast
+}
+
+make_snp_fixed_effect_mask <- function(Xfix, mean_fun, snp_effect_parameters = NULL) {
+  mean_fun <- validate_mean_fun(mean_fun)
+  Xfix <- as.matrix(Xfix)
+  parameters <- resolve_snp_effect_parameters(mean_fun, snp_effect_parameters)
+  mask <- validate_fixed_effect_mask(NULL, Xfix, mean_fun)
+  snp_row <- match("SNP", colnames(Xfix))
+  if (is.na(snp_row)) {
+    stop("Xfix must contain a column named 'SNP' for an SNP-effect scan.", call. = FALSE)
+  }
+  mask[snp_row, ] <- colnames(mask) %in% parameters
+  mask
+}
+
+is_snp_fixed_effect_estimable <- function(Xfix, tolerance = 1e-7) {
+  Xfix <- as.matrix(Xfix)
+  snp_column <- match("SNP", colnames(Xfix))
+  if (is.na(snp_column)) return(FALSE)
+  snp <- as.numeric(Xfix[, snp_column])
+  if (!length(snp) || any(!is.finite(snp))) return(FALSE)
+  scale <- max(1, max(abs(snp)))
+  if (diff(range(snp)) <= tolerance * scale) return(FALSE)
+
+  nuisance <- Xfix[, -snp_column, drop = FALSE]
+  nuisance_rank <- if (ncol(nuisance)) qr(nuisance, tol = tolerance)$rank else 0L
+  augmented_rank <- qr(cbind(nuisance, SNP = snp), tol = tolerance)$rank
+  identical(as.integer(augmented_rank), as.integer(nuisance_rank + 1L))
+}
+
+expand_fixed_effect_coefficients <- function(b_hat, fixed_effect_mask, Xfix, mean_fun) {
+  mean_fun <- validate_mean_fun(mean_fun)
+  mask <- validate_fixed_effect_mask(fixed_effect_mask, Xfix, mean_fun)
+  active <- as.vector(mask)
+  if (length(b_hat) != sum(active)) {
+    stop(
+      "Length of b_hat (", length(b_hat),
+      ") does not equal the number of active fixed-effect coefficients (",
+      sum(active), ").",
+      call. = FALSE
+    )
+  }
+  out <- numeric(length(active))
+  out[active] <- as.numeric(b_hat)
+  out
+}
+
+build_Xstar <- function(J_list, Xfix, fixed_effect_mask = NULL, mean_fun = NULL) {
   n <- nrow(Xfix)
   Xstar_list <- vector("list", n)
   for (i in seq_len(n)) {
     xi <- matrix(Xfix[i, ], nrow = 1)
     Xstar_list[[i]] <- kronecker(J_list[[i]], xi)
   }
-  as.matrix(do.call(rbind, Xstar_list))
+  Xstar <- as.matrix(do.call(rbind, Xstar_list))
+  if (is.null(fixed_effect_mask)) return(Xstar)
+  if (is.null(mean_fun)) {
+    stop("mean_fun is required when fixed_effect_mask is supplied.", call. = FALSE)
+  }
+  mask <- validate_fixed_effect_mask(fixed_effect_mask, Xfix, mean_fun)
+  active <- as.vector(mask)
+  if (all(active)) return(Xstar)
+  Xstar[, active, drop = FALSE]
 }
 
 build_Zstar <- function(J_list) {
   Matrix::bdiag(J_list)
 }
 
-build_ytil <- function(pheno, time, theta_mat, J_list, mean_fun = mean_gompertz()) {
+build_ytil <- function(pheno, time, theta_mat, J_list, mean_fun = mean_logistic()) {
   mean_fun <- validate_mean_fun(mean_fun)
   n_time <- nrow(pheno)
   n <- ncol(pheno)
@@ -105,9 +276,14 @@ build_ytil <- function(pheno, time, theta_mat, J_list, mean_fun = mean_gompertz(
   ytil
 }
 
-build_linearized_mats <- function(pheno, time, theta_mat, Xfix, mean_fun = mean_gompertz()) {
+build_linearized_mats <- function(pheno, time, theta_mat, Xfix,
+                                  mean_fun = mean_logistic(),
+                                  fixed_effect_mask = NULL) {
   mean_fun <- validate_mean_fun(mean_fun)
-  if (identical(mean_fun$name, "gompertz") && exists("build_linearized_mats_cpp", mode = "function")) {
+  mask <- validate_fixed_effect_mask(fixed_effect_mask, Xfix, mean_fun)
+  full_mask <- all(mask)
+  if (full_mask && identical(mean_fun$builtin_id, "gompertz") &&
+      exists("build_linearized_mats_cpp", mode = "function")) {
     out <- tryCatch(
       build_linearized_mats_cpp(
         pheno = as.matrix(pheno),
@@ -123,24 +299,122 @@ build_linearized_mats <- function(pheno, time, theta_mat, Xfix, mean_fun = mean_
   n <- ncol(pheno)
   J_list <- lapply(seq_len(n), function(i) mean_fun$jac(theta_mat[i, ], time))
   list(
-    Xstar = build_Xstar(J_list, Xfix),
+    Xstar = build_Xstar(
+      J_list, Xfix,
+      fixed_effect_mask = mask,
+      mean_fun = mean_fun
+    ),
     Zstar = build_Zstar(J_list),
     ytil = build_ytil(pheno, time, theta_mat, J_list, mean_fun = mean_fun)
   )
 }
 
-build_V <- function(Zstar, K, tau2, Sigma) {
-  p <- length(tau2)
-  G <- Matrix::Diagonal(p, x = tau2)
-  Kg <- kronecker(K, as.matrix(G))
+joint_sad_kinds <- function() {
+  c(
+    "sad1_shared_phi_separate_gamma",
+    "sad1_shared_phi_separate_gamma_correlated"
+  )
+}
+
+random_cov_kinds <- function() {
+  c("diagonal", "paired_environment", "paired_environment_shared")
+}
+
+random_cov_n_rho <- function(random_cov = NULL) {
+  kind <- random_cov$kind %||% "diagonal"
+  if (identical(kind, "diagonal")) return(0L)
+  if (!kind %in% random_cov_kinds()) {
+    stop("Unsupported random-effect covariance kind: ", kind, call. = FALSE)
+  }
+  if (identical(kind, "paired_environment_shared")) return(1L)
+  pairs <- as.matrix(
+    random_cov$pairs %||% cbind(seq_len(3L), 3L + seq_len(3L))
+  )
+  as.integer(nrow(pairs))
+}
+
+make_random_param_cov <- function(tau2, random_cov = NULL, random_rho = NULL) {
+  tau2 <- as.numeric(tau2)
+  if (!length(tau2) || any(!is.finite(tau2)) || any(tau2 <= 0)) {
+    stop("tau2 must be finite and positive.", call. = FALSE)
+  }
+  G <- diag(tau2)
+  kind <- random_cov$kind %||% "diagonal"
+  if (identical(kind, "diagonal")) return(G)
+  if (!kind %in% c("paired_environment", "paired_environment_shared")) {
+    stop("Unsupported random-effect covariance kind: ", kind, call. = FALSE)
+  }
+  pairs <- as.matrix(random_cov$pairs %||% cbind(seq_len(3L), 3L + seq_len(3L)))
+  storage.mode(pairs) <- "integer"
+  if (ncol(pairs) != 2L || any(!is.finite(pairs)) ||
+      any(pairs < 1L) || any(pairs > length(tau2)) ||
+      anyDuplicated(as.vector(pairs))) {
+    stop("random_cov$pairs must contain disjoint valid parameter pairs.", call. = FALSE)
+  }
+  rho_input <- as.numeric(random_rho %||% 0)
+  if (identical(kind, "paired_environment_shared")) {
+    rho <- rep(rho_input[1], nrow(pairs))
+  } else {
+    rho <- rep(rho_input, length.out = nrow(pairs))
+  }
+  rho_upper <- as.numeric(random_cov$rho_upper %||% 0.95)[1]
+  if (!is.finite(rho_upper) || rho_upper <= 0 || rho_upper >= 1 ||
+      any(!is.finite(rho)) || any(abs(rho) >= 1)) {
+    stop("Random-effect correlations must be finite and strictly inside (-1, 1).",
+         call. = FALSE)
+  }
+  rho <- pmin(pmax(rho, -rho_upper), rho_upper)
+  for (j in seq_len(nrow(pairs))) {
+    a <- pairs[j, 1]
+    b <- pairs[j, 2]
+    G[a, b] <- G[b, a] <- rho[j] * sqrt(tau2[a] * tau2[b])
+  }
+  if (any(eigen(G, symmetric = TRUE, only.values = TRUE)$values <= 0)) {
+    stop("The parameter-level random-effect covariance is not positive definite.",
+         call. = FALSE)
+  }
+  G
+}
+
+build_V <- function(Zstar, K, tau2, Sigma, random_cov = NULL,
+                    random_rho = NULL) {
+  G <- make_random_param_cov(tau2, random_cov, random_rho)
+  Kg <- kronecker(K, G)
   Zmat <- as.matrix(Zstar)
   V1 <- as.matrix(Zmat %*% Kg %*% t(Zmat))
   V2 <- kronecker(Matrix::Diagonal(nrow(K), 1), Sigma)
   V1 + as.matrix(V2)
 }
 
-make_resid_sigma <- function(phi, gamma, n_time, resid_cov = NULL) {
+make_resid_sigma <- function(phi, gamma, n_time, resid_cov = NULL,
+                             resid_rho = NULL) {
   kind <- resid_cov$kind %||% "sad1"
+  if (kind %in% joint_sad_kinds()) {
+    n_time_env <- as.integer(resid_cov$n_time_env %||% (n_time %/% 2L))
+    if (n_time_env < 1L || 2L * n_time_env != n_time) {
+      stop("Joint SAD covariance requires n_time = 2 * n_time_env.", call. = FALSE)
+    }
+    phi_upper <- resid_cov$phi_upper %||% 0.999
+    phi <- min(max(phi[1], 1e-4), phi_upper)
+    gamma <- rep(gamma, length.out = 2L)
+    S <- sad1_base(phi, n_time_env, phi_upper = phi_upper)
+    if (identical(kind, "sad1_shared_phi_separate_gamma_correlated")) {
+      rho_upper <- as.numeric(resid_cov$rho_upper %||% 0.95)[1]
+      rho <- as.numeric(resid_rho %||% 0)[1]
+      if (!is.finite(rho_upper) || rho_upper <= 0 || rho_upper >= 1 ||
+          !is.finite(rho) || abs(rho) >= 1) {
+        stop("The cross-environment residual correlation must be inside (-1, 1).",
+             call. = FALSE)
+      }
+      rho <- min(max(rho, -rho_upper), rho_upper)
+      cross <- rho * gamma[1] * gamma[2] * S
+      return(rbind(
+        cbind((gamma[1]^2) * S, cross),
+        cbind(cross, (gamma[2]^2) * S)
+      ))
+    }
+    return(as.matrix(Matrix::bdiag((gamma[1]^2) * S, (gamma[2]^2) * S)))
+  }
   if (kind == "sad1_sum") {
     phi <- rep(phi, length.out = 2L)
     gamma <- rep(gamma, length.out = 2L)
@@ -154,25 +428,84 @@ make_resid_sigma <- function(phi, gamma, n_time, resid_cov = NULL) {
   (gamma[1]^2) * sad1_base(phi[1], n_time)
 }
 
-parse_var_vec <- function(var_vec, p, resid_cov = NULL) {
+parse_var_vec <- function(var_vec, p, resid_cov = NULL, random_cov = NULL) {
   kind <- resid_cov$kind %||% "sad1"
   if (kind == "sad1_sum") {
     phi <- c(stats::plogis(var_vec[1]), stats::plogis(var_vec[3]))
     phi <- pmin(pmax(phi, 1e-4), 0.98)
     gamma <- exp(c(var_vec[2], var_vec[4]))
     tau_start <- 5L
+  } else if (kind %in% joint_sad_kinds()) {
+    phi_upper <- resid_cov$phi_upper %||% 0.999
+    fixed_phi <- resid_cov$fixed_phi %||% NULL
+    if (!is.null(fixed_phi)) {
+      fixed_phi <- as.numeric(fixed_phi)[1]
+      if (!is.finite(fixed_phi) || fixed_phi <= 0 || fixed_phi > phi_upper) {
+        stop("resid_cov$fixed_phi must be positive and no greater than phi_upper.", call. = FALSE)
+      }
+      phi <- fixed_phi
+      gamma <- exp(var_vec[1:2])
+      tau_start <- 3L
+    } else {
+      phi <- min(max(stats::plogis(var_vec[1]), 1e-4), phi_upper)
+      gamma <- exp(var_vec[2:3])
+      tau_start <- 4L
+    }
   } else {
     phi <- min(max(stats::plogis(var_vec[1]), 1e-4), 0.98)
     gamma <- exp(var_vec[2])
     tau_start <- 3L
   }
   tau2 <- exp(var_vec[seq.int(tau_start, tau_start + p - 1L)])
-  list(phi = phi, gamma = gamma, tau2 = tau2, tau_start = tau_start)
+  next_index <- tau_start + p
+  resid_rho <- NULL
+  if (identical(kind, "sad1_shared_phi_separate_gamma_correlated")) {
+    resid_rho <- tanh(var_vec[next_index])
+    next_index <- next_index + 1L
+  }
+  random_rho <- NULL
+  if ((random_cov$kind %||% "diagonal") %in%
+      c("paired_environment", "paired_environment_shared")) {
+    n_rho <- random_cov_n_rho(random_cov)
+    random_rho <- tanh(var_vec[seq.int(next_index, next_index + n_rho - 1L)])
+    next_index <- next_index + n_rho
+  }
+  list(
+    phi = phi, gamma = gamma, tau2 = tau2, tau_start = tau_start,
+    resid_rho = resid_rho, random_rho = random_rho,
+    Gpar = make_random_param_cov(tau2, random_cov, random_rho),
+    next_index = next_index
+  )
 }
 
-reml_nll <- function(var_vec, ytil, Xstar, Zstar, K, n, n_time, p, resid_cov = NULL) {
+resolve_reml_engine <- function(reml_engine = NULL, solver = "henderson") {
+  if (is.null(reml_engine)) {
+    return(if (identical(solver, "henderson")) "henderson" else "dense")
+  }
+  match.arg(reml_engine, c("henderson", "dense"))
+}
+
+prepare_henderson_kinship <- function(K) {
+  K <- as.matrix(K)
+  tryCatch({
+    cholK <- chol(K)
+    list(
+      ok = TRUE,
+      Kinv = chol2inv(cholK),
+      logdetK = 2 * sum(log(diag(cholK))),
+      error_message = NULL
+    )
+  }, error = function(e) {
+    list(ok = FALSE, Kinv = NULL, logdetK = NA_real_, error_message = conditionMessage(e))
+  })
+}
+
+reml_nll_dense <- function(var_vec, ytil, Xstar, Zstar, K, n, n_time, p,
+                           resid_cov = NULL, random_cov = NULL) {
   kind <- resid_cov$kind %||% "sad1"
-  if (kind == "sad1" && exists("reml_nll_dense_cpp", mode = "function")) {
+  if (kind == "sad1" &&
+      identical(random_cov$kind %||% "diagonal", "diagonal") &&
+      exists("reml_nll_dense_cpp", mode = "function")) {
     val_cpp <- tryCatch(
       reml_nll_dense_cpp(
         var_vec = var_vec,
@@ -189,14 +522,21 @@ reml_nll <- function(var_vec, ytil, Xstar, Zstar, K, n, n_time, p, resid_cov = N
   }
 
   Xstar <- as.matrix(Xstar)
-  parsed <- parse_var_vec(var_vec, p = p, resid_cov = resid_cov)
+  parsed <- parse_var_vec(
+    var_vec, p = p, resid_cov = resid_cov, random_cov = random_cov
+  )
   phi <- parsed$phi
   gamma <- parsed$gamma
   tau2 <- parsed$tau2
-  Sigma <- make_resid_sigma(phi, gamma, n_time, resid_cov = resid_cov)
+  Sigma <- make_resid_sigma(
+    phi, gamma, n_time, resid_cov = resid_cov, resid_rho = parsed$resid_rho
+  )
 
   val <- tryCatch({
-    V <- build_V(Zstar, K, tau2, Sigma)
+    V <- build_V(
+      Zstar, K, tau2, Sigma,
+      random_cov = random_cov, random_rho = parsed$random_rho
+    )
     V <- V + diag(1e-8, nrow(V))
     cholV <- chol(V)
 
@@ -222,12 +562,78 @@ reml_nll <- function(var_vec, ytil, Xstar, Zstar, K, n, n_time, p, resid_cov = N
   if (!is.finite(val)) 1e30 else val
 }
 
-solve_lmm_R_dense <- function(ytil, Xstar, Zstar, K, phi, gamma, tau2, n_time, resid_cov = NULL) {
+reml_nll <- function(var_vec,
+                     ytil,
+                     Xstar,
+                     Zstar,
+                     K,
+                     n,
+                     n_time,
+                     p,
+                     resid_cov = NULL,
+                     random_cov = NULL,
+                     reml_engine = "dense",
+                     henderson_context = NULL) {
+  reml_engine <- match.arg(reml_engine, c("henderson", "dense"))
+  if (identical(reml_engine, "dense")) {
+    return(reml_nll_dense(
+      var_vec, ytil, Xstar, Zstar, K, n, n_time, p,
+      resid_cov = resid_cov, random_cov = random_cov
+    ))
+  }
+
+  if (is.null(henderson_context) || !isTRUE(henderson_context$ok) ||
+      !exists("reml_nll_henderson_cpp", mode = "function")) {
+    return(1e30)
+  }
+  parsed <- parse_var_vec(
+    var_vec, p = p, resid_cov = resid_cov, random_cov = random_cov
+  )
+  Sigma <- make_resid_sigma(
+    parsed$phi, parsed$gamma, n_time, resid_cov = resid_cov,
+    resid_rho = parsed$resid_rho
+  )
+  generalized <- !identical(random_cov$kind %||% "diagonal", "diagonal")
+  val <- tryCatch(
+    if (generalized) reml_nll_henderson_gpar_cpp(
+      y = as.numeric(ytil),
+      X = as.matrix(Xstar),
+      Z = Zstar,
+      Kinv = henderson_context$Kinv,
+      logdetK = henderson_context$logdetK,
+      Gpar = as.matrix(parsed$Gpar),
+      Sigma = as.matrix(Sigma),
+      residual_jitter = 1e-8,
+      fixed_jitter = 1e-10
+    ) else reml_nll_henderson_cpp(
+      y = as.numeric(ytil),
+      X = as.matrix(Xstar),
+      Z = Zstar,
+      Kinv = henderson_context$Kinv,
+      logdetK = henderson_context$logdetK,
+      tau2 = as.numeric(parsed$tau2),
+      Sigma = as.matrix(Sigma),
+      residual_jitter = 1e-8,
+      fixed_jitter = 1e-10
+    ),
+    error = function(e) 1e30
+  )
+  if (!is.finite(val)) 1e30 else val
+}
+
+solve_lmm_R_dense <- function(ytil, Xstar, Zstar, K, phi, gamma, tau2, n_time,
+                              resid_cov = NULL, resid_rho = NULL,
+                              random_cov = NULL, random_rho = NULL) {
   tryCatch({
     Xstar <- as.matrix(Xstar)
     p <- length(tau2)
-    Sigma <- make_resid_sigma(phi, gamma, n_time, resid_cov = resid_cov)
-    V <- build_V(Zstar, K, tau2, Sigma)
+    Sigma <- make_resid_sigma(
+      phi, gamma, n_time, resid_cov = resid_cov, resid_rho = resid_rho
+    )
+    V <- build_V(
+      Zstar, K, tau2, Sigma,
+      random_cov = random_cov, random_rho = random_rho
+    )
     V <- V + diag(1e-8, nrow(V))
     cholV <- chol(V)
 
@@ -239,14 +645,21 @@ solve_lmm_R_dense <- function(ytil, Xstar, Zstar, K, phi, gamma, tau2, n_time, r
     cholXt <- chol(XtVinvX)
     b_hat <- backsolve(cholXt, forwardsolve(t(cholXt), crossprod(Xstar, Vinvy)))
 
-    G <- Matrix::Diagonal(p, x = tau2)
-    Kg <- kronecker(K, as.matrix(G))
+    G <- make_random_param_cov(tau2, random_cov, random_rho)
+    Kg <- kronecker(K, G)
     resid <- as.numeric(ytil - Xstar %*% b_hat)
     Vinv_resid <- backsolve(cholV, forwardsolve(t(cholV), resid))
     Zmat <- as.matrix(Zstar)
     u_hat <- as.numeric(Kg %*% (t(Zmat) %*% Vinv_resid))
 
-    list(b_hat = b_hat, u_hat = u_hat, V = V, XtVinvX = XtVinvX, ok = TRUE)
+    logdetV <- 2 * sum(log(diag(cholV)))
+    profile_quad <- as.numeric(crossprod(ytil, Vinvy) - crossprod(b_hat, crossprod(Xstar, Vinvy)))
+    ml_nll <- 0.5 * (logdetV + profile_quad)
+
+    list(
+      b_hat = b_hat, u_hat = u_hat, V = V, XtVinvX = XtVinvX,
+      ml_nll = ml_nll, ok = TRUE
+    )
   }, error = function(e) {
     list(ok = FALSE, error_message = conditionMessage(e))
   })
@@ -262,23 +675,41 @@ solve_lmm <- function(ytil,
                       n_time,
                       solver = c("henderson", "cpp_dense", "R_dense"),
                       fallback = TRUE,
-                      resid_cov = NULL) {
+                      resid_cov = NULL,
+                      resid_rho = NULL,
+                      random_cov = NULL,
+                      random_rho = NULL) {
   solver <- match.arg(solver)
   Xstar_mat <- as.matrix(Xstar)
   ytil_vec <- as.numeric(ytil)
-  can_use_cpp <- is.null(resid_cov) || identical(resid_cov$kind %||% "sad1", "sad1")
+  can_use_cpp <- (is.null(resid_cov) ||
+    identical(resid_cov$kind %||% "sad1", "sad1")) &&
+    identical(random_cov$kind %||% "diagonal", "diagonal")
 
-  if (can_use_cpp && solver == "henderson" && exists("solve_lmm_henderson_cpp", mode = "function")) {
+  if (solver == "henderson" && exists("solve_lmm_henderson_sigma_cpp", mode = "function")) {
+    Sigma <- make_resid_sigma(
+      phi, gamma, n_time, resid_cov = resid_cov, resid_rho = resid_rho
+    )
+    generalized <- !identical(random_cov$kind %||% "diagonal", "diagonal")
     out <- tryCatch(
-      solve_lmm_henderson_cpp(
+      if (generalized) solve_lmm_henderson_gpar_sigma_cpp(
         y = ytil_vec,
         X = Xstar_mat,
         Z = Zstar,
         K = as.matrix(K),
-        phi = phi,
-        gamma = gamma,
+        Gpar = make_random_param_cov(tau2, random_cov, random_rho),
+        Sigma = as.matrix(Sigma),
+        residual_jitter = 1e-8,
+        fixed_jitter = 1e-10
+      ) else solve_lmm_henderson_sigma_cpp(
+        y = ytil_vec,
+        X = Xstar_mat,
+        Z = Zstar,
+        K = as.matrix(K),
         tau2 = as.numeric(tau2),
-        n_time = as.integer(n_time)
+        Sigma = as.matrix(Sigma),
+        residual_jitter = 1e-8,
+        fixed_jitter = 1e-10
       ),
       error = function(e) list(ok = FALSE, error_message = conditionMessage(e))
     )
@@ -310,7 +741,11 @@ solve_lmm <- function(ytil,
     if (!isTRUE(fallback) || solver == "cpp_dense") return(out)
   }
 
-  out <- solve_lmm_R_dense(ytil_vec, Xstar_mat, Zstar, K, phi, gamma, tau2, n_time, resid_cov = resid_cov)
+  out <- solve_lmm_R_dense(
+    ytil_vec, Xstar_mat, Zstar, K, phi, gamma, tau2, n_time,
+    resid_cov = resid_cov, resid_rho = resid_rho,
+    random_cov = random_cov, random_rho = random_rho
+  )
   out$solver <- "R_dense"
   out
 }
@@ -319,14 +754,26 @@ vec_to_B <- function(b_vec, c, p) {
   matrix(b_vec, nrow = c, ncol = p, byrow = FALSE)
 }
 
-update_theta <- function(Xfix, b_hat, u_hat, n, c, p) {
-  B <- vec_to_B(b_hat, c = c, p = p)
+update_theta <- function(Xfix, b_hat, u_hat, n, c, p,
+                         fixed_effect_mask = NULL,
+                         mean_fun = NULL) {
+  if (is.null(fixed_effect_mask)) {
+    B <- vec_to_B(b_hat, c = c, p = p)
+  } else {
+    if (is.null(mean_fun)) {
+      stop("mean_fun is required when fixed_effect_mask is supplied.", call. = FALSE)
+    }
+    b_full <- expand_fixed_effect_coefficients(
+      b_hat, fixed_effect_mask, Xfix, mean_fun
+    )
+    B <- vec_to_B(b_full, c = c, p = p)
+  }
   theta_fix <- Xfix %*% B
   theta_u <- matrix(u_hat, nrow = n, ncol = p, byrow = TRUE)
   theta_fix + theta_u
 }
 
-clip_theta <- function(theta_mat, time) {
+clip_gompertz <- function(theta_mat, time) {
   tmin <- min(time)
   tmax <- max(time)
   trng <- diff(range(time))
@@ -390,13 +837,27 @@ fit_curve_param_LMM <- function(pheno,
                                 fix_var = FALSE,
                                 verbose = TRUE,
                                 damp_alpha = 0.2,
-                                fix_tau3 = TRUE,
+                                fix_tau3 = FALSE,
                                 reml_every = 1L,
                                 reml_stop_after = Inf,
                                 solver = c("henderson", "cpp_dense", "R_dense"),
-                                mean_fun = mean_gompertz(),
-                                resid_cov = NULL) {
+                                reml_engine = NULL,
+                                mean_fun = mean_logistic(),
+                                resid_cov = NULL,
+                                random_cov = NULL,
+                                fixed_effect_mask = NULL,
+                                tol_ml = Inf,
+                                relative_theta = FALSE,
+                                convergence_metric = c("theta_max", "profile_fixed_effects"),
+                                theta_quantile = 0.99,
+                                theta_max_multiplier = 10,
+                                tol_curve = NULL,
+                                tau2_lower = 1e-6,
+                                tau2_upper = 50) {
   solver <- match.arg(solver)
+  convergence_metric <- match.arg(convergence_metric)
+  solver_requested <- solver
+  reml_engine_requested <- resolve_reml_engine(reml_engine, solver = solver)
   mean_fun <- validate_mean_fun(mean_fun)
   pheno <- as.matrix(pheno)
   n_time <- nrow(pheno)
@@ -407,8 +868,27 @@ fit_curve_param_LMM <- function(pheno,
   if (length(t) != n_time) stop("length(t) must equal nrow(pheno).", call. = FALSE)
   if (nrow(Xfix) != n) stop("nrow(Xfix) must equal ncol(pheno).", call. = FALSE)
   if (nrow(K) != n || ncol(K) != n) stop("K must be n x n.", call. = FALSE)
+  fixed_effect_mask <- validate_fixed_effect_mask(
+    fixed_effect_mask, Xfix, mean_fun
+  )
+  n_fixed <- sum(fixed_effect_mask)
 
   K <- stabilize_kinship(K)
+  henderson_context <- NULL
+  reml_engine_used <- reml_engine_requested
+  reml_fallback <- FALSE
+  reml_fallback_reason <- NULL
+  if (identical(reml_engine_used, "henderson")) {
+    henderson_context <- prepare_henderson_kinship(K)
+    if (!isTRUE(henderson_context$ok)) {
+      reml_engine_used <- "dense"
+      reml_fallback <- TRUE
+      reml_fallback_reason <- paste0(
+        "Henderson K factorization failed: ", henderson_context$error_message
+      )
+      solver <- if (identical(resid_cov$kind %||% "sad1", "sad1")) "cpp_dense" else "R_dense"
+    }
+  }
 
   if (is.null(theta_init)) {
     th0 <- mean_fun$init(pheno, t)
@@ -424,7 +904,21 @@ fit_curve_param_LMM <- function(pheno,
 
   phi0 <- var_init$phi %||% var_init$phi1 %||% 0.8
   gamma0 <- var_init$gamma %||% var_init$gamma1 %||% 0.1
-  phi <- min(max(phi0[1], 1e-4), 0.98)
+  phi_upper <- if ((resid_cov$kind %||% "sad1") %in% joint_sad_kinds()) {
+    resid_cov$phi_upper %||% 0.999
+  } else 0.98
+  fixed_phi <- if ((resid_cov$kind %||% "sad1") %in% joint_sad_kinds()) {
+    resid_cov$fixed_phi %||% NULL
+  } else NULL
+  phi <- if (is.null(fixed_phi)) {
+    min(max(phi0[1], 1e-4), phi_upper)
+  } else {
+    fixed_phi <- as.numeric(fixed_phi)[1]
+    if (!is.finite(fixed_phi) || fixed_phi <= 0 || fixed_phi > phi_upper) {
+      stop("resid_cov$fixed_phi must be positive and no greater than phi_upper.", call. = FALSE)
+    }
+    fixed_phi
+  }
   gamma <- min(max(gamma0[1], 1e-4), 10)
   resid_kind <- resid_cov$kind %||% "sad1"
   if (resid_kind == "sad1_sum") {
@@ -438,18 +932,88 @@ fit_curve_param_LMM <- function(pheno,
       var_init$gamma2 %||% gamma
     )
     gamma <- pmin(pmax(gamma, 1e-4), 10)
+  } else if (resid_kind %in% joint_sad_kinds()) {
+    phi <- if (is.null(fixed_phi)) {
+      min(max((var_init$phi %||% phi)[1], 1e-4), phi_upper)
+    } else fixed_phi
+    gamma <- var_init$gamma %||% c(
+      var_init$gamma1 %||% gamma[1],
+      var_init$gamma2 %||% gamma[1]
+    )
+    gamma <- pmin(pmax(rep(gamma, length.out = 2L), 1e-4), 10)
+  }
+  resid_rho <- NULL
+  if (identical(resid_kind, "sad1_shared_phi_separate_gamma_correlated")) {
+    resid_rho_upper <- as.numeric(resid_cov$rho_upper %||% 0.95)[1]
+    if (!is.finite(resid_rho_upper) || resid_rho_upper <= 0 ||
+        resid_rho_upper >= 1) {
+      stop("resid_cov$rho_upper must be in (0, 1).", call. = FALSE)
+    }
+    resid_rho <- min(max(as.numeric(var_init$resid_rho %||% 0)[1],
+                         -resid_rho_upper), resid_rho_upper)
+  }
+  random_kind <- random_cov$kind %||% "diagonal"
+  random_rho <- NULL
+  if (random_kind %in% c("paired_environment", "paired_environment_shared")) {
+    pairs <- as.matrix(random_cov$pairs %||% cbind(seq_len(3L), 3L + seq_len(3L)))
+    n_random_rho <- random_cov_n_rho(random_cov)
+    random_rho_upper <- as.numeric(random_cov$rho_upper %||% 0.95)[1]
+    if (!is.finite(random_rho_upper) || random_rho_upper <= 0 ||
+        random_rho_upper >= 1) {
+      stop("random_cov$rho_upper must be in (0, 1).", call. = FALSE)
+    }
+    random_rho <- rep(as.numeric(var_init$random_rho %||% 0),
+                      length.out = n_random_rho)
+    random_rho <- pmin(pmax(random_rho, -random_rho_upper), random_rho_upper)
+  } else if (!identical(random_kind, "diagonal")) {
+    stop("Unsupported random-effect covariance kind: ", random_kind,
+         call. = FALSE)
   }
   if (is.null(var_init$tau2)) var_init$tau2 <- rep(0.2, p)
-  if (length(var_init$tau2) < p) var_init$tau2 <- rep(var_init$tau2, length.out = p)
-  tau2 <- pmin(pmax(var_init$tau2, 1e-6), 50)
-  tau2 <- tau2[seq_len(p)]
+  var_init$tau2 <- rep(as.numeric(var_init$tau2), length.out = p)
+  tau2_lower <- rep(as.numeric(tau2_lower), length.out = p)
+  tau2_upper <- rep(as.numeric(tau2_upper), length.out = p)
+  if (any(!is.finite(tau2_lower)) || any(!is.finite(tau2_upper)) ||
+      any(tau2_lower <= 0) || any(tau2_upper <= tau2_lower)) {
+    stop("tau2 bounds must be finite, positive, and ordered.", call. = FALSE)
+  }
+  tau2 <- pmin(pmax(var_init$tau2, tau2_lower), tau2_upper)
   if (fix_tau3 && p >= 3) tau2[3] <- 1e-6
 
   last_theta <- theta_mat
   sol <- NULL
   converged <- FALSE
   n_iter <- 0L
-  timing <- c(linearize_sec = 0, reml_sec = 0, solve_sec = 0, theta_sec = 0)
+  previous_ml_nll <- NA_real_
+  previous_b_hat <- NULL
+  ml_change <- Inf
+  fixed_effect_change <- Inf
+  theta_change_quantile <- Inf
+  theta_change_rms <- Inf
+  curve_change_max <- Inf
+  curve_change_quantile <- Inf
+  if (is.null(tol_curve)) tol_curve <- tol_theta
+  theta_quantile <- as.numeric(theta_quantile)[1]
+  theta_max_multiplier <- as.numeric(theta_max_multiplier)[1]
+  if (!is.finite(theta_quantile) || theta_quantile <= 0 || theta_quantile > 1) {
+    stop("theta_quantile must be in (0, 1].", call. = FALSE)
+  }
+  if (!is.finite(theta_max_multiplier) || theta_max_multiplier < 1) {
+    stop("theta_max_multiplier must be at least 1.", call. = FALSE)
+  }
+  if (!is.finite(tol_curve) || tol_curve <= 0) {
+    stop("tol_curve must be positive and finite.", call. = FALSE)
+  }
+  phenotype_range <- diff(range(pheno, finite = TRUE))
+  if (!is.finite(phenotype_range) || phenotype_range <= 0) phenotype_range <- 1
+  timing <- c(
+    linearize_sec = 0,
+    reml_sec = 0,
+    reml_henderson_sec = 0,
+    reml_dense_sec = 0,
+    solve_sec = 0,
+    theta_sec = 0
+  )
 
   reml_every <- as.integer(reml_every)
   if (!is.finite(reml_every) || reml_every < 1L) reml_every <- 1L
@@ -458,7 +1022,11 @@ fit_curve_param_LMM <- function(pheno,
   for (it in seq_len(max_outer)) {
     n_iter <- it
     t_linearize <- proc.time()[["elapsed"]]
-    lin <- build_linearized_mats(pheno, t, theta_mat, Xfix, mean_fun = mean_fun)
+    lin <- build_linearized_mats(
+      pheno, t, theta_mat, Xfix,
+      mean_fun = mean_fun,
+      fixed_effect_mask = fixed_effect_mask
+    )
     Xstar <- lin$Xstar
     Zstar <- lin$Zstar
     ytil <- lin$ytil
@@ -469,37 +1037,96 @@ fit_curve_param_LMM <- function(pheno,
       t_reml <- proc.time()[["elapsed"]]
       if (resid_kind == "sad1_sum") {
         v0 <- c(stats::qlogis(phi[1]), log(gamma[1]), stats::qlogis(phi[2]), log(gamma[2]), log(tau2))
-        lower <- c(stats::qlogis(1e-4), log(1e-4), stats::qlogis(1e-4), log(1e-4), rep(log(1e-6), p))
-        upper <- c(stats::qlogis(0.98), log(10), stats::qlogis(0.98), log(10), rep(log(50), p))
+        lower <- c(stats::qlogis(1e-4), log(1e-4), stats::qlogis(1e-4), log(1e-4), log(tau2_lower))
+        upper <- c(stats::qlogis(0.98), log(10), stats::qlogis(0.98), log(10), log(tau2_upper))
+      } else if (resid_kind %in% joint_sad_kinds()) {
+        if (is.null(fixed_phi)) {
+          v0 <- c(stats::qlogis(phi[1]), log(gamma[1]), log(gamma[2]), log(tau2))
+          lower <- c(stats::qlogis(1e-4), log(1e-4), log(1e-4), log(tau2_lower))
+          upper <- c(stats::qlogis(phi_upper), log(10), log(10), log(tau2_upper))
+        } else {
+          v0 <- c(log(gamma[1]), log(gamma[2]), log(tau2))
+          lower <- c(log(1e-4), log(1e-4), log(tau2_lower))
+          upper <- c(log(10), log(10), log(tau2_upper))
+        }
       } else {
         v0 <- c(stats::qlogis(phi[1]), log(gamma[1]), log(tau2))
-        lower <- c(stats::qlogis(1e-4), log(1e-4), rep(log(1e-6), p))
-        upper <- c(stats::qlogis(0.98), log(10), rep(log(50), p))
+        lower <- c(stats::qlogis(1e-4), log(1e-4), log(tau2_lower))
+        upper <- c(stats::qlogis(0.98), log(10), log(tau2_upper))
       }
-      opt <- tryCatch({
-        stats::optim(
-          par = v0,
-          fn = reml_nll,
-          ytil = ytil,
-          Xstar = Xstar,
-          Zstar = Zstar,
-          K = K,
-          n = n,
-          n_time = n_time,
-          p = p,
+      if (identical(resid_kind, "sad1_shared_phi_separate_gamma_correlated")) {
+        v0 <- c(v0, atanh(resid_rho))
+        lower <- c(lower, atanh(-resid_rho_upper))
+        upper <- c(upper, atanh(resid_rho_upper))
+      }
+      if (random_kind %in% c("paired_environment", "paired_environment_shared")) {
+        v0 <- c(v0, atanh(random_rho))
+        lower <- c(lower, rep(atanh(-random_rho_upper), length(random_rho)))
+        upper <- c(upper, rep(atanh(random_rho_upper), length(random_rho)))
+      }
+      run_reml_optim <- function(engine_name) {
+        initial_value <- reml_nll(
+          v0, ytil, Xstar, Zstar, K, n, n_time, p,
           resid_cov = resid_cov,
-          method = "L-BFGS-B",
-          lower = lower,
-          upper = upper,
-          control = list(maxit = max_reml_optim)
+          random_cov = random_cov,
+          reml_engine = engine_name,
+          henderson_context = henderson_context
         )
-      }, error = function(e) NULL)
+        if (!is.finite(initial_value) || initial_value >= 1e29) return(NULL)
+        tryCatch(
+          stats::optim(
+            par = v0,
+            fn = reml_nll,
+            ytil = ytil,
+            Xstar = Xstar,
+            Zstar = Zstar,
+            K = K,
+            n = n,
+            n_time = n_time,
+            p = p,
+            resid_cov = resid_cov,
+            random_cov = random_cov,
+            reml_engine = engine_name,
+            henderson_context = henderson_context,
+            method = "L-BFGS-B",
+            lower = lower,
+            upper = upper,
+            control = list(maxit = max_reml_optim)
+          ),
+          error = function(e) NULL
+        )
+      }
 
-      if (!is.null(opt) && is.list(opt) && all(is.finite(opt$par))) {
-        parsed <- parse_var_vec(opt$par, p = p, resid_cov = resid_cov)
+      t_engine <- proc.time()[["elapsed"]]
+      opt <- run_reml_optim(reml_engine_used)
+      engine_elapsed <- proc.time()[["elapsed"]] - t_engine
+      timing[paste0("reml_", reml_engine_used, "_sec")] <-
+        timing[paste0("reml_", reml_engine_used, "_sec")] + engine_elapsed
+
+      opt_valid <- !is.null(opt) && is.list(opt) && all(is.finite(opt$par)) &&
+        is.finite(opt$value) && opt$value < 1e29
+      if (identical(reml_engine_used, "henderson") && !isTRUE(opt_valid)) {
+        reml_engine_used <- "dense"
+        reml_fallback <- TRUE
+        reml_fallback_reason <- "Henderson REML initial objective or optimization result was invalid"
+        solver <- if (identical(resid_kind, "sad1")) "cpp_dense" else "R_dense"
+        t_dense <- proc.time()[["elapsed"]]
+        opt <- run_reml_optim("dense")
+        timing["reml_dense_sec"] <- timing["reml_dense_sec"] +
+          proc.time()[["elapsed"]] - t_dense
+        opt_valid <- !is.null(opt) && is.list(opt) && all(is.finite(opt$par)) &&
+          is.finite(opt$value) && opt$value < 1e29
+      }
+
+      if (isTRUE(opt_valid)) {
+        parsed <- parse_var_vec(
+          opt$par, p = p, resid_cov = resid_cov, random_cov = random_cov
+        )
         phi <- parsed$phi
         gamma <- parsed$gamma
-        tau2 <- pmin(pmax(parsed$tau2, 1e-6), 50)
+        tau2 <- pmin(pmax(parsed$tau2, tau2_lower), tau2_upper)
+        resid_rho <- parsed$resid_rho
+        random_rho <- parsed$random_rho
         if (fix_tau3 && p >= 3) tau2[3] <- 1e-6
       } else if (isTRUE(verbose)) {
         message(sprintf("[outer %d] REML optimization failed; reusing previous variance parameters.", it))
@@ -511,46 +1138,113 @@ fit_curve_param_LMM <- function(pheno,
     sol <- solve_lmm(
       ytil, Xstar, Zstar, K, phi, gamma, tau2, n_time,
       solver = solver,
-      resid_cov = resid_cov
+      resid_cov = resid_cov,
+      resid_rho = resid_rho,
+      random_cov = random_cov,
+      random_rho = random_rho
     )
     timing["solve_sec"] <- timing["solve_sec"] + proc.time()[["elapsed"]] - t_solve
+    if (identical(solver, "henderson") && !identical(sol$solver %||% "", "henderson")) {
+      reml_engine_used <- "dense"
+      reml_fallback <- TRUE
+      reml_fallback_reason <- sol$error_message %||%
+        "Henderson coefficient solve failed and used the dense fallback"
+      solver <- sol$solver %||% if (identical(resid_kind, "sad1")) "cpp_dense" else "R_dense"
+    }
     if (is.null(sol) || !isTRUE(sol$ok)) {
       return(list(
         theta = theta_mat,
         phi = phi,
         gamma = gamma,
         tau2 = tau2,
-        b_hat = rep(NA_real_, c_dim * p),
+        resid_rho = resid_rho,
+        random_rho = random_rho,
+        random_cov = random_cov,
+        b_hat = rep(NA_real_, n_fixed),
         u_hat = rep(NA_real_, n * p),
         converged = FALSE,
         usable = FALSE,
-        fail_reason = if (!is.null(sol$error_message)) sol$error_message else "solve_lmm failed"
+        fail_reason = if (!is.null(sol$error_message)) sol$error_message else "solve_lmm failed",
+        reml_engine_requested = reml_engine_requested,
+        reml_engine_used = reml_engine_used,
+        reml_fallback = reml_fallback,
+        reml_fallback_reason = reml_fallback_reason,
+        timing = timing
       ))
     }
 
     t_theta <- proc.time()[["elapsed"]]
-    theta_new <- update_theta(Xfix, sol$b_hat, sol$u_hat, n, c_dim, p)
+    theta_new <- update_theta(
+      Xfix, sol$b_hat, sol$u_hat, n, c_dim, p,
+      fixed_effect_mask = fixed_effect_mask,
+      mean_fun = mean_fun
+    )
     theta_mat <- (1 - damp_alpha) * last_theta + damp_alpha * theta_new
     colnames(theta_mat) <- mean_fun$par_names
     theta_mat <- mean_fun$clip(theta_mat, t)
-    dtheta <- max(abs(theta_mat - last_theta), na.rm = TRUE)
+    if (isTRUE(relative_theta)) {
+      relative_theta_change <- abs(theta_mat - last_theta) / pmax(1, abs(last_theta))
+    } else {
+      relative_theta_change <- abs(theta_mat - last_theta)
+    }
+    dtheta <- max(relative_theta_change, na.rm = TRUE)
+    theta_change_quantile <- as.numeric(stats::quantile(
+      relative_theta_change, probs = theta_quantile, na.rm = TRUE, names = FALSE
+    ))
+    theta_change_rms <- sqrt(mean(relative_theta_change^2, na.rm = TRUE))
+    fixed_effect_change <- if (is.null(previous_b_hat)) Inf else {
+      max(abs(sol$b_hat - previous_b_hat) / pmax(1, abs(previous_b_hat)), na.rm = TRUE)
+    }
+    curve_change <- vapply(seq_len(n), function(i) {
+      max(abs(
+        mean_fun$mu(theta_mat[i, ], t) - mean_fun$mu(last_theta[i, ], t)
+      ))
+    }, numeric(1)) / phenotype_range
+    curve_change_max <- max(curve_change, na.rm = TRUE)
+    curve_change_quantile <- as.numeric(stats::quantile(
+      curve_change, probs = theta_quantile, na.rm = TRUE, names = FALSE
+    ))
+    current_ml_nll <- sol$ml_nll %||% NA_real_
+    ml_change <- if (is.finite(current_ml_nll) && is.finite(previous_ml_nll)) {
+      abs(current_ml_nll - previous_ml_nll) / max(1, abs(previous_ml_nll))
+    } else {
+      Inf
+    }
     timing["theta_sec"] <- timing["theta_sec"] + proc.time()[["elapsed"]] - t_theta
 
     if (isTRUE(verbose)) {
       message(sprintf(
-        "[outer %d] phi=(%s) gamma=(%s) tau2=(%s) dtheta=%.3e",
+        paste0(
+          "[outer %d] phi=(%s) gamma=(%s) tau2=(%s)",
+          " rhoR=(%s) rhoU=(%s) dtheta=%.3e qtheta=%.3e dbeta=%.3e qcurve=%.3e"
+        ),
         it,
         paste(sprintf("%.4f", phi), collapse = ","),
         paste(sprintf("%.4f", gamma), collapse = ","),
         paste(sprintf("%.6f", tau2), collapse = ","),
-        dtheta
+        paste(sprintf("%.4f", resid_rho %||% numeric()), collapse = ","),
+        paste(sprintf("%.4f", random_rho %||% numeric()), collapse = ","),
+        dtheta, theta_change_quantile, fixed_effect_change,
+        curve_change_quantile
       ))
     }
 
-    if (is.finite(dtheta) && dtheta < tol_theta) {
+    ml_converged <- !is.finite(tol_ml) || (is.finite(ml_change) && ml_change < tol_ml)
+    parameter_converged <- if (identical(convergence_metric, "theta_max")) {
+      is.finite(dtheta) && dtheta < tol_theta
+    } else {
+      is.finite(fixed_effect_change) && fixed_effect_change < tol_theta &&
+        is.finite(theta_change_quantile) && theta_change_quantile < tol_theta &&
+        is.finite(theta_change_rms) && theta_change_rms < tol_theta &&
+        is.finite(curve_change_quantile) && curve_change_quantile < tol_curve &&
+        is.finite(dtheta) && dtheta < theta_max_multiplier * tol_theta
+    }
+    if (parameter_converged && ml_converged) {
       converged <- TRUE
       break
     }
+    previous_ml_nll <- current_ml_nll
+    previous_b_hat <- sol$b_hat
     last_theta <- theta_mat
   }
 
@@ -559,13 +1253,39 @@ fit_curve_param_LMM <- function(pheno,
     phi = phi,
     gamma = gamma,
     tau2 = tau2,
+    resid_rho = resid_rho,
+    random_rho = random_rho,
+    random_cov = random_cov,
+    tau2_lower = tau2_lower,
+    tau2_upper = tau2_upper,
     b_hat = sol$b_hat,
     u_hat = sol$u_hat,
     Vbeta = sol$Vbeta %||% NULL,
     XtVinvX = sol$XtVinvX %||% NULL,
+    ml_nll = sol$ml_nll %||% NA_real_,
     mean = mean_fun,
+    fixed_effect_mask = fixed_effect_mask,
+    coefficient_map = fixed_effect_coefficient_map(
+      Xfix, mean_fun, fixed_effect_mask
+    ),
     solver = sol$solver %||% solver,
+    solver_requested = solver_requested,
+    reml_engine_requested = reml_engine_requested,
+    reml_engine_used = reml_engine_used,
+    reml_fallback = reml_fallback,
+    reml_fallback_reason = reml_fallback_reason,
     converged = converged,
+    theta_change = dtheta,
+    theta_change_quantile = theta_change_quantile,
+    theta_change_rms = theta_change_rms,
+    fixed_effect_change = fixed_effect_change,
+    curve_change_max = curve_change_max,
+    curve_change_quantile = curve_change_quantile,
+    convergence_metric = convergence_metric,
+    theta_quantile = theta_quantile,
+    theta_max_multiplier = theta_max_multiplier,
+    tol_curve = tol_curve,
+    ml_change = ml_change,
     n_iter = n_iter,
     timing = timing,
     usable = TRUE
@@ -580,7 +1300,7 @@ qkfunmap_null <- function(pheno,
                           max_outer = 20,
                           verbose = TRUE,
                           damp_alpha = 0.2,
-                          fix_tau3 = TRUE,
+                          fix_tau3 = FALSE,
                           fast = FALSE,
                           var_method = c("reml", "fast_reml", "fixed"),
                           var_init = NULL,
@@ -588,8 +1308,10 @@ qkfunmap_null <- function(pheno,
                           reml_every = NULL,
                           reml_stop_after = NULL,
                           solver = c("henderson", "cpp_dense", "R_dense"),
-                          mean = mean_gompertz(),
+                          reml_engine = NULL,
+                          mean = mean_logistic(),
                           resid_cov = NULL,
+                          random_cov = NULL,
                           ...) {
   solver <- match.arg(solver)
   pheno <- as.matrix(pheno)
@@ -628,8 +1350,10 @@ qkfunmap_null <- function(pheno,
     reml_every = reml_every,
     reml_stop_after = reml_stop_after,
     solver = solver,
+    reml_engine = reml_engine,
     mean_fun = mean_fun,
     resid_cov = resid_cov,
+    random_cov = random_cov,
     ...
   )
   fit$Xfix <- Xnull
@@ -647,34 +1371,96 @@ qkfunmap_null <- function(pheno,
   fit$max_reml_optim <- max_reml_optim
   fit$reml_every <- reml_every
   fit$reml_stop_after <- reml_stop_after
-  fit$solver <- solver
+  fit$solver_requested <- solver
   fit$mean <- mean_fun
   fit$resid_cov <- resid_cov
+  fit$random_cov <- random_cov
   class(fit) <- c("mixfunmap_null", "list")
   fit
 }
 
-empty_wald_result <- function(mean_fun, converged = 0) {
+empty_wald_result <- function(mean_fun, snp_effect_parameters = NULL,
+                              snp_contrast = NULL, converged = 0) {
   mean_fun <- validate_mean_fun(mean_fun)
+  effect_parameters <- resolve_snp_effect_parameters(
+    mean_fun, snp_effect_parameters
+  )
+  contrast <- resolve_snp_contrast(
+    mean_fun, effect_parameters, snp_contrast
+  )
+  test_df <- if (is.null(contrast)) length(effect_parameters) else nrow(contrast)
   out <- c(
     stats::setNames(rep(NA_real_, mean_fun$npar), paste0("beta", mean_fun$par_names)),
-    stats::setNames(NA_real_, paste0("wald", mean_fun$npar, "df")),
-    pval = NA_real_,
-    converged = converged
+    stats::setNames(NA_real_, paste0("wald", test_df, "df")),
+    stats::setNames(NA_real_, paste0("lrt", test_df, "df")),
+    wald_pval = NA_real_, lrt_pval = NA_real_, pval = NA_real_,
+    converged = converged, outer_converged = 0
   )
   out
 }
 
-compute_snp_wald <- function(pheno, t, Xfix, K, fit_obj, mean_fun = NULL) {
-  if (is.null(mean_fun)) mean_fun <- fit_obj$mean %||% mean_gompertz()
+compute_wald_quadratic <- function(beta, covariance, tolerance = 1e-10) {
+  beta <- as.numeric(beta)
+  covariance <- as.matrix(covariance)
+  d <- length(beta)
+  if (!d || !identical(dim(covariance), c(d, d)) ||
+      any(!is.finite(beta)) || any(!is.finite(covariance))) {
+    return(NA_real_)
+  }
+  covariance_scale <- max(1, max(abs(covariance)))
+  if (max(abs(covariance - t(covariance))) > tolerance * covariance_scale) {
+    return(NA_real_)
+  }
+  covariance <- (covariance + t(covariance)) / 2
+  eigenvalues <- tryCatch(
+    eigen(covariance, symmetric = TRUE, only.values = TRUE)$values,
+    error = function(e) NULL
+  )
+  if (is.null(eigenvalues) || length(eigenvalues) != d ||
+      any(!is.finite(eigenvalues))) {
+    return(NA_real_)
+  }
+  eigen_scale <- max(1, max(abs(eigenvalues)))
+  if (min(eigenvalues) <= tolerance * eigen_scale) return(NA_real_)
+  chol_cov <- tryCatch(chol(covariance), error = function(e) NULL)
+  if (is.null(chol_cov)) return(NA_real_)
+  transformed <- forwardsolve(t(chol_cov), beta)
+  statistic <- sum(transformed^2)
+  if (is.finite(statistic) && statistic >= 0) statistic else NA_real_
+}
+
+compute_snp_wald <- function(pheno, t, Xfix, K, fit_obj, mean_fun = NULL,
+                             snp_effect_parameters = NULL,
+                             snp_contrast = NULL) {
+  if (is.null(mean_fun)) mean_fun <- fit_obj$mean %||% mean_logistic()
   mean_fun <- validate_mean_fun(mean_fun)
+  effect_parameters <- resolve_snp_effect_parameters(
+    mean_fun, snp_effect_parameters
+  )
+  contrast <- resolve_snp_contrast(
+    mean_fun, effect_parameters, snp_contrast
+  )
   n <- nrow(Xfix)
   p <- mean_fun$npar
   c_dim <- ncol(Xfix)
   n_time <- nrow(pheno)
+  fixed_effect_mask <- fit_obj$fixed_effect_mask %||%
+    make_snp_fixed_effect_mask(Xfix, mean_fun, effect_parameters)
+  fixed_effect_mask <- validate_fixed_effect_mask(
+    fixed_effect_mask, Xfix, mean_fun
+  )
+  coefficient_map <- fixed_effect_coefficient_map(
+    Xfix, mean_fun, fixed_effect_mask
+  )
+  active_snp <- coefficient_map$active & coefficient_map$covariate == "SNP"
+  if (sum(active_snp) != length(effect_parameters) ||
+      !identical(coefficient_map$parameter[active_snp], effect_parameters)) {
+    return(NULL)
+  }
+  n_fixed <- sum(fixed_effect_mask)
 
   has_cached <- !is.null(fit_obj$b_hat) &&
-    length(fit_obj$b_hat) == c_dim * p &&
+    length(fit_obj$b_hat) == n_fixed &&
     (!is.null(fit_obj$Vbeta) || !is.null(fit_obj$XtVinvX))
 
   if (isTRUE(has_cached)) {
@@ -685,12 +1471,19 @@ compute_snp_wald <- function(pheno, t, Xfix, K, fit_obj, mean_fun = NULL) {
       ok = TRUE
     )
   } else {
-    lin <- build_linearized_mats(pheno, t, fit_obj$theta, Xfix, mean_fun = mean_fun)
+    lin <- build_linearized_mats(
+      pheno, t, fit_obj$theta, Xfix,
+      mean_fun = mean_fun,
+      fixed_effect_mask = fixed_effect_mask
+    )
     sol <- solve_lmm(
       lin$ytil, lin$Xstar, lin$Zstar, K,
       fit_obj$phi, fit_obj$gamma, fit_obj$tau2, n_time,
       solver = fit_obj$solver %||% "henderson",
-      resid_cov = fit_obj$resid_cov %||% NULL
+      resid_cov = fit_obj$resid_cov %||% NULL,
+      resid_rho = fit_obj$resid_rho %||% NULL,
+      random_cov = fit_obj$random_cov %||% NULL,
+      random_rho = fit_obj$random_rho %||% NULL
     )
     if (!isTRUE(sol$ok)) return(NULL)
   }
@@ -702,25 +1495,81 @@ compute_snp_wald <- function(pheno, t, Xfix, K, fit_obj, mean_fun = NULL) {
   }
   if (is.null(Vbeta)) return(NULL)
 
-  B <- vec_to_B(sol$b_hat, c = c_dim, p = p)
+  b_full <- expand_fixed_effect_coefficients(
+    sol$b_hat, fixed_effect_mask, Xfix, mean_fun
+  )
+  B <- vec_to_B(b_full, c = c_dim, p = p)
   snp_col_idx <- match("SNP", colnames(Xfix))
   if (is.na(snp_col_idx)) return(NULL)
 
   beta_snp <- as.numeric(B[snp_col_idx, ])
-  idx <- snp_col_idx + (0:(p - 1)) * c_dim
+  names(beta_snp) <- mean_fun$par_names
+  beta_active <- beta_snp[effect_parameters]
+  idx <- coefficient_map$active_index[active_snp]
   cov_snp <- Vbeta[idx, idx, drop = FALSE]
-
-  wald <- tryCatch({
-    as.numeric(t(beta_snp) %*% solve(cov_snp, beta_snp))
-  }, error = function(e) NA_real_)
-
-  pval <- if (is.finite(wald)) stats::pchisq(wald, df = p, lower.tail = FALSE) else NA_real_
+  if (is.null(contrast)) {
+    beta_test <- beta_active
+    cov_test <- cov_snp
+    test_df <- length(effect_parameters)
+  } else {
+    beta_test <- as.numeric(contrast %*% beta_active)
+    cov_test <- contrast %*% cov_snp %*% t(contrast)
+    test_df <- nrow(contrast)
+  }
+  wald <- if (is.null(contrast) && test_df == p) {
+    # Preserve the established all-parameter scan path, including its behavior
+    # for legacy small fixtures whose covariance is numerically near-singular.
+    tryCatch(
+      as.numeric(t(beta_test) %*% solve(cov_test, beta_test)),
+      error = function(e) NA_real_
+    )
+  } else {
+    compute_wald_quadratic(beta_test, cov_test)
+  }
+  pval <- if (is.finite(wald)) {
+    stats::pchisq(wald, df = test_df, lower.tail = FALSE)
+  } else {
+    NA_real_
+  }
 
   c(
     stats::setNames(beta_snp, paste0("beta", mean_fun$par_names)),
-    stats::setNames(wald, paste0("wald", p, "df")),
+    stats::setNames(wald, paste0("wald", test_df, "df")),
     pval = pval
   )
+}
+
+refresh_p3d_linearized_fit <- function(fit_obj, pheno, t, Xfix, K,
+                                       mean_fun = NULL) {
+  if (is.null(mean_fun)) mean_fun <- fit_obj$mean %||% mean_logistic()
+  mean_fun <- validate_mean_fun(mean_fun)
+  lin <- build_linearized_mats(
+    pheno, t, fit_obj$theta, Xfix,
+    mean_fun = mean_fun,
+    fixed_effect_mask = fit_obj$fixed_effect_mask %||% NULL
+  )
+  sol <- solve_lmm(
+    lin$ytil, lin$Xstar, lin$Zstar, K,
+    fit_obj$phi, fit_obj$gamma, fit_obj$tau2, nrow(pheno),
+    solver = fit_obj$solver %||% "henderson",
+    resid_cov = fit_obj$resid_cov %||% NULL,
+    resid_rho = fit_obj$resid_rho %||% NULL,
+    random_cov = fit_obj$random_cov %||% NULL,
+    random_rho = fit_obj$random_rho %||% NULL
+  )
+  if (!isTRUE(sol$ok) || !is.finite(sol$ml_nll %||% NA_real_)) {
+    fit_obj$ml_nll <- NA_real_
+    fit_obj$p3d_likelihood_refreshed <- FALSE
+    return(fit_obj)
+  }
+  fit_obj$b_hat <- sol$b_hat
+  fit_obj$u_hat <- sol$u_hat
+  fit_obj$Vbeta <- sol$Vbeta %||% NULL
+  fit_obj$XtVinvX <- sol$XtVinvX %||% NULL
+  fit_obj$ml_nll <- sol$ml_nll
+  fit_obj$solver <- sol$solver %||% fit_obj$solver
+  fit_obj$p3d_likelihood_refreshed <- TRUE
+  fit_obj
 }
 
 wald_test_snp <- function(pheno,
@@ -730,21 +1579,46 @@ wald_test_snp <- function(pheno,
                           K,
                           fit_null,
                           max_outer_snp = 6,
+                          tol_theta = 1e-1,
+                          test = c("wald", "p3d_lrt"),
                           verbose = FALSE,
                           include_intercept = TRUE,
                           damp_alpha = 0.2,
-                          fix_tau3 = TRUE,
+                          fix_tau3 = FALSE,
                           solver = c("henderson", "cpp_dense", "R_dense"),
-                          mean_fun = NULL) {
+                          mean_fun = NULL,
+                          snp_effect_parameters = NULL,
+                          snp_contrast = NULL) {
+  test <- match.arg(test)
   solver <- match.arg(solver)
-  if (is.null(mean_fun)) mean_fun <- fit_null$mean %||% mean_gompertz()
+  if (is.null(mean_fun)) mean_fun <- fit_null$mean %||% mean_logistic()
   mean_fun <- validate_mean_fun(mean_fun)
+  effect_parameters <- resolve_snp_effect_parameters(
+    mean_fun, snp_effect_parameters
+  )
+  contrast <- resolve_snp_contrast(
+    mean_fun, effect_parameters, snp_contrast
+  )
+  if (!is.null(contrast) && !identical(test, "wald")) {
+    stop(
+      "Linear SNP contrasts are currently implemented for Wald tests only.",
+      call. = FALSE
+    )
+  }
   Xfix <- make_Xfix(
     snp_vec = snp_vec,
     Q = Q,
     n = length(snp_vec),
     include_intercept = include_intercept
   )
+  fixed_effect_mask <- make_snp_fixed_effect_mask(
+    Xfix, mean_fun, effect_parameters
+  )
+  if (!is_snp_fixed_effect_estimable(Xfix)) {
+    return(empty_wald_result(
+      mean_fun, effect_parameters, contrast, converged = 0
+    ))
+  }
 
   fit1 <- tryCatch({
     resid_kind <- fit_null$resid_cov$kind %||% "sad1"
@@ -767,6 +1641,7 @@ wald_test_snp <- function(pheno,
       Xfix = Xfix,
       K = K,
       max_outer = max_outer_snp,
+      tol_theta = tol_theta,
       fix_var = TRUE,
       var_init = var_init_snp,
       theta_init = fit_null$theta,
@@ -775,20 +1650,68 @@ wald_test_snp <- function(pheno,
       fix_tau3 = fix_tau3,
       solver = solver,
       mean_fun = mean_fun,
-      resid_cov = fit_null$resid_cov %||% NULL
+      resid_cov = fit_null$resid_cov %||% NULL,
+      fixed_effect_mask = fixed_effect_mask
     )
   }, error = function(e) NULL)
 
   if (is.null(fit1) || !isTRUE(fit1$usable)) {
-    return(empty_wald_result(mean_fun, converged = 0))
+    return(empty_wald_result(
+      mean_fun, effect_parameters, contrast, converged = 0
+    ))
   }
 
-  w <- compute_snp_wald(pheno, t, Xfix, K, fit1, mean_fun = mean_fun)
+  if (identical(test, "p3d_lrt")) {
+    fit1 <- refresh_p3d_linearized_fit(
+      fit1, pheno, t, Xfix, K, mean_fun = mean_fun
+    )
+    if (!isTRUE(fit1$p3d_likelihood_refreshed)) {
+      return(empty_wald_result(
+        mean_fun, effect_parameters, contrast, converged = 0
+      ))
+    }
+  }
+
+  w <- compute_snp_wald(
+    pheno, t, Xfix, K, fit1,
+    mean_fun = mean_fun,
+    snp_effect_parameters = effect_parameters,
+    snp_contrast = contrast
+  )
   if (is.null(w)) {
-    return(empty_wald_result(mean_fun, converged = 0))
+    return(empty_wald_result(
+      mean_fun, effect_parameters, contrast, converged = 0
+    ))
   }
 
-  c(w, converged = 1)
+  test_df <- if (is.null(contrast)) length(effect_parameters) else nrow(contrast)
+  null_ml_nll <- fit_null$ml_nll %||% NA_real_
+  alt_ml_nll <- fit1$ml_nll %||% NA_real_
+  lrt <- if (is.null(contrast) && is.finite(null_ml_nll) && is.finite(alt_ml_nll)) {
+    pmax(0, 2 * (null_ml_nll - alt_ml_nll))
+  } else {
+    NA_real_
+  }
+  lrt_pval <- if (is.finite(lrt)) {
+    stats::pchisq(lrt, df = test_df, lower.tail = FALSE)
+  } else {
+    NA_real_
+  }
+  wald_pval <- unname(w["pval"])
+  selected_pval <- if (identical(test, "p3d_lrt")) lrt_pval else wald_pval
+  w <- w[names(w) != "pval"]
+  c(
+    w,
+    stats::setNames(lrt, paste0("lrt", test_df, "df")),
+    wald_pval = wald_pval,
+    lrt_pval = lrt_pval,
+    pval = selected_pval,
+    # Preserve the public scan contract: converged means the marker test is
+    # numerically usable. Record the stricter nonlinear stopping criterion
+    # separately so a hard iteration cap is not mislabeled as a failed test.
+    converged = 1L,
+    outer_converged = as.integer(isTRUE(fit1$converged))
+  )
 }
 
 qkfunmap_scan <- function(fit_null,
@@ -799,10 +1722,15 @@ qkfunmap_scan <- function(fit_null,
                           K = NULL,
                           cores = 1,
                           max_outer_snp = 6,
+                          tol_theta = 1e-1,
+                          test = c("wald", "p3d_lrt"),
                           include_intercept = NULL,
                           damp_alpha = NULL,
                           fix_tau3 = NULL,
-                          solver = NULL) {
+                          solver = NULL,
+                          snp_effect_parameters = NULL,
+                          snp_contrast = NULL) {
+  test <- match.arg(test)
   if (is.null(pheno)) pheno <- fit_null$pheno
   if (is.null(pheno)) stop("pheno is required for scanning.", call. = FALSE)
   if (is.null(t)) t <- fit_null$t
@@ -810,9 +1738,21 @@ qkfunmap_scan <- function(fit_null,
   if (is.null(K)) K <- fit_null$K
   if (is.null(include_intercept)) include_intercept <- isTRUE(fit_null$include_intercept)
   if (is.null(damp_alpha)) damp_alpha <- fit_null$damp_alpha %||% 0.2
-  if (is.null(fix_tau3)) fix_tau3 <- fit_null$fix_tau3 %||% TRUE
+  if (is.null(fix_tau3)) fix_tau3 <- fit_null$fix_tau3 %||% FALSE
   if (is.null(solver)) solver <- fit_null$solver %||% "henderson"
-  mean_fun <- fit_null$mean %||% mean_gompertz()
+  mean_fun <- fit_null$mean %||% mean_logistic()
+  effect_parameters <- resolve_snp_effect_parameters(
+    mean_fun, snp_effect_parameters
+  )
+  contrast <- resolve_snp_contrast(
+    mean_fun, effect_parameters, snp_contrast
+  )
+  if (!is.null(contrast) && !identical(test, "wald")) {
+    stop(
+      "Linear SNP contrasts are currently implemented for Wald tests only.",
+      call. = FALSE
+    )
+  }
 
   scan_snp_QK(
     snp_mat = geno,
@@ -823,11 +1763,15 @@ qkfunmap_scan <- function(fit_null,
     cores = cores,
     fit_null = fit_null,
     max_outer_snp = max_outer_snp,
+    tol_theta = tol_theta,
+    test = test,
     include_intercept = include_intercept,
     damp_alpha = damp_alpha,
     fix_tau3 = fix_tau3,
     solver = solver,
-    mean = mean_fun
+    mean = mean_fun,
+    snp_effect_parameters = effect_parameters,
+    snp_contrast = contrast
   )
 }
 
@@ -839,18 +1783,52 @@ scan_snp_QK <- function(snp_mat,
                         cores = 1,
                         max_outer_null = 20,
                         max_outer_snp = 6,
+                        tol_theta = 1e-1,
+                        test = c("wald", "p3d_lrt"),
                         verbose_null = TRUE,
                         include_intercept = TRUE,
                         damp_alpha = 0.2,
-                        fix_tau3 = TRUE,
+                        fix_tau3 = FALSE,
                         fit_null = NULL,
                         solver = c("henderson", "cpp_dense", "R_dense"),
-                        mean = mean_gompertz(),
-                        resid_cov = NULL) {
+                        reml_engine = NULL,
+                        mean = mean_logistic(),
+                        resid_cov = NULL,
+                        snp_effect_parameters = NULL,
+                        snp_contrast = NULL) {
   solver <- match.arg(solver)
+  test <- match.arg(test)
   pheno <- as.matrix(pheno)
   snp_mat <- as.matrix(snp_mat)
   mean_fun <- resolve_mean_fun(mean, pheno = pheno, index = t)
+  effect_parameters <- resolve_snp_effect_parameters(
+    mean_fun, snp_effect_parameters
+  )
+  contrast <- resolve_snp_contrast(
+    mean_fun, effect_parameters, snp_contrast
+  )
+  if (!is.null(contrast) && !identical(test, "wald")) {
+    stop(
+      "Linear SNP contrasts are currently implemented for Wald tests only.",
+      call. = FALSE
+    )
+  }
+  test_df <- if (is.null(contrast)) length(effect_parameters) else nrow(contrast)
+  test_spec <- list(
+    mode = if (is.null(contrast)) "reduced" else "linear_contrast",
+    effect_parameters = effect_parameters,
+    excluded_parameters = setdiff(mean_fun$par_names, effect_parameters),
+    df = test_df,
+    primary_test = test,
+    mean_parameters = mean_fun$par_names,
+    constrained_beta_value = 0,
+    contrast = contrast,
+    hypothesis = if (is.null(contrast)) {
+      "selected SNP-effect parameters equal zero"
+    } else {
+      "C %*% beta_SNP equals zero"
+    }
+  )
   K <- stabilize_kinship(K)
 
   if (nrow(pheno) != length(t)) stop("pheno must be T x n and nrow(pheno) must equal length(t).", call. = FALSE)
@@ -870,6 +1848,7 @@ scan_snp_QK <- function(snp_mat,
       damp_alpha = damp_alpha,
       fix_tau3 = fix_tau3,
       solver = solver,
+      reml_engine = reml_engine,
       mean = mean_fun,
       resid_cov = resid_cov
     )
@@ -884,11 +1863,28 @@ scan_snp_QK <- function(snp_mat,
   if (!isTRUE(fit_null$usable)) {
     stop("Null model fitting failed: ", fit_null$fail_reason, call. = FALSE)
   }
+  if (identical(test, "p3d_lrt")) {
+    fit_null <- refresh_p3d_linearized_fit(
+      fit_null, pheno, t, fit_null$Xfix, K, mean_fun = mean_fun
+    )
+    if (!isTRUE(fit_null$p3d_likelihood_refreshed)) {
+      stop("The null P3D profile likelihood could not be evaluated.", call. = FALSE)
+    }
+  }
 
   scan_one <- function(i) {
+    package_namespace <- base::asNamespace("mixFunMap")
+    empty_wald_result <- base::get(
+      "empty_wald_result", envir = package_namespace, inherits = FALSE
+    )
+    wald_test_snp <- base::get(
+      "wald_test_snp", envir = package_namespace, inherits = FALSE
+    )
     snp_vec <- as.numeric(snp_mat[i, ])
     if (length(unique(snp_vec[is.finite(snp_vec)])) < 2) {
-      return(empty_wald_result(mean_fun, converged = 0))
+      return(empty_wald_result(
+        mean_fun, effect_parameters, contrast, converged = 0
+      ))
     }
     tryCatch({
       wald_test_snp(
@@ -899,43 +1895,81 @@ scan_snp_QK <- function(snp_mat,
         K = K,
         fit_null = fit_null,
         max_outer_snp = max_outer_snp,
+        tol_theta = tol_theta,
+        test = test,
         verbose = FALSE,
         include_intercept = include_intercept,
         damp_alpha = damp_alpha,
         fix_tau3 = fix_tau3,
         solver = solver,
-        mean_fun = mean_fun
+        mean_fun = mean_fun,
+        snp_effect_parameters = effect_parameters,
+        snp_contrast = contrast
       )
     }, error = function(e) {
-      empty_wald_result(mean_fun, converged = 0)
+      tryCatch(
+        empty_wald_result(
+          mean_fun, effect_parameters, contrast, converged = 0
+        ),
+        error = function(empty_error) {
+          stop(
+            "SNP scan failed ('", conditionMessage(e),
+            "') and failure-row construction also failed ('",
+            conditionMessage(empty_error), "').",
+            call. = FALSE
+          )
+        }
+      )
     })
   }
 
+  scan_environment <- new.env(parent = baseenv())
+  worker_bindings <- c(
+    "snp_mat", "pheno", "t", "Q", "K", "fit_null", "max_outer_snp",
+    "tol_theta", "test", "include_intercept", "damp_alpha", "fix_tau3",
+    "solver", "mean_fun", "effect_parameters", "contrast"
+  )
+  for (name in worker_bindings) {
+    assign(name, get(name, envir = environment()), envir = scan_environment)
+  }
+  environment(scan_one) <- scan_environment
+
   t_scan <- proc.time()[["elapsed"]]
   if (cores <= 1) {
-    res <- vapply(seq_len(nrow(snp_mat)), scan_one, numeric(mean_fun$npar + 3L))
+    res <- vapply(seq_len(nrow(snp_mat)), scan_one, numeric(mean_fun$npar + 7L))
   } else {
     cl <- parallel::makeCluster(cores)
     on.exit(parallel::stopCluster(cl), add = TRUE)
+    worker_package_path <- tryCatch(
+      getNamespaceInfo(asNamespace("mixFunMap"), "path"),
+      error = function(e) ""
+    )
+    worker_use_source <- nzchar(worker_package_path) &&
+      file.exists(file.path(worker_package_path, "R", "gompertz_qk.R"))
+    worker_library_path <- if (worker_use_source) "" else
+      dirname(worker_package_path)
     parallel::clusterExport(
       cl,
       varlist = c(
-        "gompertz_mu", "gompertz_jac", "init_gompertz", "sad1_base", "stabilize_kinship",
-        "logistic_mu", "logistic_jac", "init_logistic", "clip_logistic",
-        "mean_gompertz", "mean_logistic", "validate_mean_fun", "empty_wald_result",
-        "scale_lop_index", "lop_basis", "lop_mu", "lop_jac", "split_diff_theta",
-        "make_resid_sigma", "parse_var_vec",
-        "build_Xstar", "build_Zstar", "build_ytil", "build_linearized_mats", "build_V", "solve_lmm",
-        "solve_lmm_R_dense", "vec_to_B", "update_theta", "clip_theta", "fit_curve_param_LMM",
-        "make_Xfix", "compute_snp_wald", "wald_test_snp", "pheno", "t",
-        "Q", "K", "fit_null", "max_outer_snp", "include_intercept",
-        "damp_alpha", "fix_tau3", "snp_mat", "solver", "mean_fun", "resid_cov", "%||%"
+        "worker_package_path", "worker_use_source", "worker_library_path"
       ),
       envir = environment()
     )
     parallel::clusterEvalQ(cl, {
       library(Matrix)
-      suppressWarnings(try(library(mixFunMap), silent = TRUE))
+      if (isTRUE(worker_use_source)) {
+        if (!requireNamespace("pkgload", quietly = TRUE)) {
+          stop("pkgload is required on PSOCK workers for source-tree scans.")
+        }
+        pkgload::load_all(
+          worker_package_path,
+          quiet = TRUE,
+          compile = FALSE,
+          export_all = FALSE
+        )
+      } else {
+        library(mixFunMap, lib.loc = worker_library_path)
+      }
     })
     res <- parallel::parSapply(cl, seq_len(nrow(snp_mat)), scan_one)
   }
@@ -943,14 +1977,19 @@ scan_snp_QK <- function(snp_mat,
 
   beta <- t(res)
   rownames(beta) <- rownames(snp_mat)
-  out <- list(fit_null = fit_null, beta = beta, timing = c(scan_sec = scan_sec))
+  out <- list(
+    fit_null = fit_null,
+    beta = beta,
+    timing = c(scan_sec = scan_sec),
+    test_spec = test_spec
+  )
   class(out) <- c("mixfunmap_scan", "list")
   out
 }
 
-predict_curve_matrix <- function(theta_mat, t, mean_fun = mean_gompertz()) {
+predict_curve_matrix <- function(theta_mat, t, mean_fun = mean_logistic()) {
   mean_fun <- validate_mean_fun(mean_fun)
-  if (identical(mean_fun$name, "gompertz") && exists("gompertz_mu_matrix_cpp", mode = "function")) {
+  if (identical(mean_fun$builtin_id, "gompertz") && exists("gompertz_mu_matrix_cpp", mode = "function")) {
     fitted_cpp <- tryCatch(
       gompertz_mu_matrix_cpp(as.matrix(theta_mat), as.numeric(t)),
       error = function(e) NULL
@@ -963,47 +2002,36 @@ predict_curve_matrix <- function(theta_mat, t, mean_fun = mean_gompertz()) {
   fitted
 }
 
-evaluate_curve_fit <- function(pheno, t, theta_mat, mean_fun = mean_gompertz()) {
-  mean_fun <- validate_mean_fun(mean_fun)
-  pheno <- as.matrix(pheno)
-  if (ncol(pheno) != nrow(theta_mat)) {
-    stop("nrow(theta_mat) must equal ncol(pheno).", call. = FALSE)
-  }
-
-  fitted <- predict_curve_matrix(theta_mat, t, mean_fun = mean_fun)
-  resid <- pheno - fitted
-  rmse <- r2 <- numeric(ncol(pheno))
-
-  for (i in seq_len(ncol(pheno))) {
-    ok <- is.finite(pheno[, i]) & is.finite(fitted[, i])
-    if (!any(ok)) {
-      rmse[i] <- NA_real_
-      r2[i] <- NA_real_
-      next
-    }
-    err <- pheno[ok, i] - fitted[ok, i]
-    rmse[i] <- sqrt(mean(err^2))
-    sst <- sum((pheno[ok, i] - mean(pheno[ok, i]))^2)
-    r2[i] <- if (sst <= 0) NA_real_ else 1 - sum(err^2) / sst
-  }
-
-  list(
-    fitted = fitted,
-    resid = resid,
-    sample_metrics = data.frame(sample = seq_len(ncol(pheno)), rmse = rmse, r2 = r2),
-    overall = c(rmse = sqrt(mean(resid[is.finite(resid)]^2)), median_rmse = stats::median(rmse, na.rm = TRUE), median_r2 = stats::median(r2, na.rm = TRUE))
-  )
-}
-
-extract_scan_pvals <- function(scan_out, require_converged = FALSE) {
+extract_scan_pvals <- function(scan_out,
+                               require_converged = FALSE,
+                               statistic = c("primary", "wald", "lrt")) {
+  statistic <- match.arg(statistic)
   if (is.null(scan_out$beta)) return(numeric(0))
   beta_mat <- as.matrix(scan_out$beta)
-  if (!("pval" %in% colnames(beta_mat))) return(numeric(0))
-  p <- as.numeric(beta_mat[, "pval"])
-  if (require_converged && "converged" %in% colnames(beta_mat)) {
-    keep <- as.numeric(beta_mat[, "converged"]) == 1
-    keep[is.na(keep)] <- FALSE
-    p <- p[keep]
+  p_column <- switch(
+    statistic,
+    primary = "pval",
+    wald = "wald_pval",
+    lrt = "lrt_pval"
+  )
+  if (!(p_column %in% colnames(beta_mat))) return(numeric(0))
+  p <- as.numeric(beta_mat[, p_column])
+  if (require_converged) {
+    valid_column <- switch(
+      statistic,
+      primary = if ("valid" %in% colnames(beta_mat)) "valid" else "converged",
+      wald = "wald_valid",
+      lrt = "lrt_valid"
+    )
+    if (valid_column %in% colnames(beta_mat)) {
+      keep <- as.numeric(beta_mat[, valid_column]) == 1
+      keep[is.na(keep)] <- FALSE
+      p <- p[keep]
+    } else if ("converged" %in% colnames(beta_mat)) {
+      keep <- as.numeric(beta_mat[, "converged"]) == 1
+      keep[is.na(keep)] <- FALSE
+      p <- p[keep]
+    }
   }
   p[is.finite(p) & p > 0 & p <= 1]
 }

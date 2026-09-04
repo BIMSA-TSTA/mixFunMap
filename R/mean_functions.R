@@ -73,13 +73,14 @@ clip_logistic <- function(theta_mat, time) {
 mean_gompertz <- function() {
   out <- list(
     name = "gompertz",
+    builtin_id = "gompertz",
     family = "sigmoid",
     npar = 3L,
-    par_names = c("A", "UM", "LAM"),
+    par_names = c("A", "K", "T0"),
     mu = gompertz_mu,
     jac = gompertz_jac,
     init = init_gompertz,
-    clip = clip_theta
+    clip = clip_gompertz
   )
   class(out) <- c("mixfunmap_mean", "list")
   out
@@ -88,6 +89,7 @@ mean_gompertz <- function() {
 mean_logistic <- function() {
   out <- list(
     name = "logistic",
+    builtin_id = "logistic",
     family = "sigmoid",
     npar = 3L,
     par_names = c("A", "K", "T0"),
@@ -100,24 +102,68 @@ mean_logistic <- function() {
   out
 }
 
-mean_sigmoid <- function(family = c("auto", "gompertz", "logistic"),
-                         criterion = c("rmse", "r2", "logLik"),
-                         tie_tol = 0.01) {
-  family <- match.arg(family)
-  criterion <- match.arg(criterion)
-  if (family == "gompertz") return(mean_gompertz())
-  if (family == "logistic") return(mean_logistic())
+mean_custom <- function(mu,
+                        jac,
+                        init,
+                        par_names,
+                        clip = NULL,
+                        name = "custom") {
+  if (!is.function(mu)) stop("mu must be a function(theta, index).", call. = FALSE)
+  if (!is.function(jac)) stop("jac must be a function(theta, index).", call. = FALSE)
+  if (!is.function(init) && !is.numeric(init)) {
+    stop("init must be a numeric parameter vector or function(pheno, index).", call. = FALSE)
+  }
+  if (!is.character(par_names) || !length(par_names) || anyNA(par_names) ||
+      any(!nzchar(par_names)) || anyDuplicated(par_names)) {
+    stop("par_names must be a non-empty vector of unique, non-missing names.", call. = FALSE)
+  }
+  if (!identical(make.names(par_names, unique = FALSE), par_names)) {
+    stop("par_names must contain syntactically valid R names.", call. = FALSE)
+  }
+  name <- as.character(name)[1]
+  if (is.na(name) || !nzchar(name)) {
+    stop("name must be one non-empty string.", call. = FALSE)
+  }
+  if (!is.null(clip) && !is.function(clip)) {
+    stop("clip must be NULL or a function(theta_mat, index).", call. = FALSE)
+  }
+
+  npar <- length(par_names)
+  if (is.numeric(init)) {
+    init_value <- as.numeric(init)
+    if (length(init_value) != npar || any(!is.finite(init_value))) {
+      stop("A numeric init must contain one finite value per par_names entry.", call. = FALSE)
+    }
+    names(init_value) <- par_names
+    init <- local({
+      value <- init_value
+      function(pheno, index) value
+    })
+  }
+  if (is.null(clip)) {
+    clip <- local({
+      parameter_names <- par_names
+      function(theta_mat, index) {
+        theta_mat <- as.matrix(theta_mat)
+        colnames(theta_mat) <- parameter_names
+        theta_mat
+      }
+    })
+  }
 
   out <- list(
-    name = "sigmoid_auto",
-    auto_type = "sigmoid",
-    family = "sigmoid",
-    candidates = c("gompertz", "logistic"),
-    criterion = criterion,
-    tie_tol = tie_tol
+    name = name,
+    builtin_id = NULL,
+    family = "custom",
+    npar = npar,
+    par_names = par_names,
+    mu = mu,
+    jac = jac,
+    init = init,
+    clip = clip
   )
-  class(out) <- c("mixfunmap_mean_auto", "list")
-  out
+  class(out) <- c("mixfunmap_mean", "list")
+  validate_mean_fun(out)
 }
 
 scale_lop_index <- function(index) {
@@ -224,6 +270,7 @@ make_lop_mean <- function(degree,
   par_names <- paste0("L", 0:degree)
   out <- list(
     name = "lop",
+    builtin_id = "lop",
     family = "lop",
     degree = degree,
     criterion = criterion,
@@ -285,16 +332,68 @@ validate_mean_fun <- function(mean) {
   if (length(mean$par_names) != mean$npar) {
     stop("mean$par_names length must equal mean$npar.", call. = FALSE)
   }
+  if (length(mean$npar) != 1L || !is.finite(mean$npar) || mean$npar < 1L ||
+      mean$npar != as.integer(mean$npar)) {
+    stop("mean$npar must be one positive integer.", call. = FALSE)
+  }
+  if (!is.character(mean$par_names) || anyNA(mean$par_names) ||
+      any(!nzchar(mean$par_names)) || anyDuplicated(mean$par_names)) {
+    stop("mean$par_names must contain unique, non-empty names.", call. = FALSE)
+  }
+  function_fields <- c("mu", "jac", "init", "clip")
+  if (any(!vapply(mean[function_fields], is.function, logical(1)))) {
+    stop("mean$mu, mean$jac, mean$init, and mean$clip must be functions.", call. = FALSE)
+  }
   mean
 }
 
-as_mean_fun <- function(mean = mean_gompertz()) {
+validate_mean_runtime <- function(mean, pheno, index) {
+  mean <- validate_mean_fun(mean)
+  pheno <- as.matrix(pheno)
+  index <- as.numeric(index)
+  theta0 <- tryCatch(
+    mean$init(pheno, index),
+    error = function(e) stop("mean$init failed: ", conditionMessage(e), call. = FALSE)
+  )
+  if (!is.numeric(theta0) || length(theta0) != mean$npar || any(!is.finite(theta0))) {
+    stop("mean$init must return one finite numeric value per mean parameter.", call. = FALSE)
+  }
+  theta_mat <- matrix(as.numeric(theta0), nrow = 1L,
+                      dimnames = list(NULL, mean$par_names))
+  theta_mat <- tryCatch(
+    mean$clip(theta_mat, index),
+    error = function(e) stop("mean$clip failed: ", conditionMessage(e), call. = FALSE)
+  )
+  if (!is.matrix(theta_mat) || !is.numeric(theta_mat) ||
+      !identical(dim(theta_mat), c(1L, mean$npar)) || any(!is.finite(theta_mat))) {
+    stop("mean$clip must return a finite numeric matrix with unchanged dimensions.", call. = FALSE)
+  }
+  theta <- as.numeric(theta_mat[1L, ])
+  fitted <- tryCatch(
+    mean$mu(theta, index),
+    error = function(e) stop("mean$mu failed: ", conditionMessage(e), call. = FALSE)
+  )
+  if (!is.numeric(fitted) || length(fitted) != length(index) || any(!is.finite(fitted))) {
+    stop("mean$mu must return one finite numeric value per index value.", call. = FALSE)
+  }
+  jacobian <- tryCatch(
+    mean$jac(theta, index),
+    error = function(e) stop("mean$jac failed: ", conditionMessage(e), call. = FALSE)
+  )
+  if (!is.matrix(jacobian) || !is.numeric(jacobian) ||
+      !identical(dim(jacobian), c(length(index), mean$npar)) ||
+      any(!is.finite(jacobian))) {
+    stop("mean$jac must return a finite length(index) by mean$npar numeric matrix.", call. = FALSE)
+  }
+  mean
+}
+
+as_mean_fun <- function(mean = mean_logistic()) {
   if (is.character(mean)) {
-    mean <- match.arg(mean[1], c("gompertz", "logistic", "sigmoid", "auto", "lop"))
+    mean <- match.arg(mean[1], c("logistic", "gompertz", "lop"))
     if (mean == "gompertz") return(mean_gompertz())
     if (mean == "logistic") return(mean_logistic())
-    if (mean == "lop") return(mean_lop())
-    return(mean_sigmoid())
+    return(mean_lop())
   }
   if (is_auto_mean(mean)) return(mean)
   validate_mean_fun(mean)
@@ -302,7 +401,7 @@ as_mean_fun <- function(mean = mean_gompertz()) {
 
 resolve_mean_fun <- function(mean, pheno, index) {
   mean <- as_mean_fun(mean)
-  if (!is_auto_mean(mean)) return(mean)
+  if (!is_auto_mean(mean)) return(validate_mean_runtime(mean, pheno, index))
 
   if (identical(mean$auto_type, "lop")) {
     sel <- select_lop_degree(
@@ -320,176 +419,71 @@ resolve_mean_fun <- function(mean, pheno, index) {
       model_selection = sel$model_selection
     )
     out$selected_by <- mean$criterion
-    return(out)
-  }
-
-  if (is.null(mean$auto_type) || identical(mean$auto_type, "sigmoid")) {
-    sel <- select_sigmoid_family(
-      pheno = pheno,
-      index = index,
-      criterion = mean$criterion,
-      tie_tol = mean$tie_tol
-    )
-    out <- sel$mean
-    out$model_selection <- sel$model_selection
-    out$selected_by <- mean$criterion
-    return(out)
+    return(validate_mean_runtime(out, pheno, index))
   }
 
   stop("Unsupported automatic mean-function type: ", mean$auto_type, call. = FALSE)
-}
-
-fit_mean_curve_once <- function(mean_fun, y, index) {
-  mean_fun <- validate_mean_fun(mean_fun)
-  ph <- matrix(y, ncol = 1)
-  theta0 <- as.numeric(mean_fun$init(ph, index))
-
-  tmin <- min(index)
-  tmax <- max(index)
-  trng <- diff(range(index))
-  if (!is.finite(trng) || trng <= 0) trng <- 1
-  ymax <- max(y, na.rm = TRUE)
-  if (!is.finite(ymax)) ymax <- 1
-
-  lower <- rep(-Inf, mean_fun$npar)
-  upper <- rep(Inf, mean_fun$npar)
-  lower[1] <- 1e-4
-  upper[1] <- max(1, ymax * 10)
-  lower[2] <- 1e-6
-  upper[2] <- if (mean_fun$name == "gompertz") max(1, ymax * 10) else 100
-  lower[3] <- tmin - 2 * trng
-  upper[3] <- tmax + 2 * trng
-
-  obj <- function(theta) {
-    theta_mat <- matrix(theta, nrow = 1)
-    theta_mat <- mean_fun$clip(theta_mat, index)
-    pred <- mean_fun$mu(theta_mat[1, ], index)
-    err <- y - pred
-    sum(err[is.finite(err)]^2)
-  }
-
-  opt <- tryCatch(
-    stats::optim(theta0, obj, method = "L-BFGS-B", lower = lower, upper = upper),
-    error = function(e) NULL
-  )
-  theta <- if (!is.null(opt) && all(is.finite(opt$par))) opt$par else theta0
-  theta <- as.numeric(mean_fun$clip(matrix(theta, nrow = 1), index)[1, ])
-  pred <- mean_fun$mu(theta, index)
-  ok <- is.finite(y) & is.finite(pred)
-  rss <- sum((y[ok] - pred[ok])^2)
-  n <- sum(ok)
-  rmse <- sqrt(rss / max(n, 1))
-  sst <- sum((y[ok] - mean(y[ok]))^2)
-  r2 <- if (sst <= 0) NA_real_ else 1 - rss / sst
-  sigma2 <- max(rss / max(n, 1), .Machine$double.eps)
-  logLik <- -0.5 * n * (log(2 * pi * sigma2) + 1)
-
-  list(
-    theta = theta,
-    fitted = pred,
-    metrics = c(
-      rss = rss,
-      n = n,
-      rmse = rmse,
-      r2 = r2,
-      logLik = logLik,
-      AIC = 2 * mean_fun$npar - 2 * logLik,
-      BIC = log(max(n, 1)) * mean_fun$npar - 2 * logLik
-    )
-  )
-}
-
-select_sigmoid_family <- function(pheno,
-                                  index,
-                                  criterion = c("rmse", "r2", "logLik"),
-                                  tie_tol = 0.01) {
-  criterion <- match.arg(criterion)
-  pheno <- as.matrix(pheno)
-  y <- rowMeans(pheno, na.rm = TRUE)
-  finite_y <- y[is.finite(y)]
-  if (!length(finite_y)) stop("Cannot select sigmoid family: phenotype mean is all NA.", call. = FALSE)
-  y[!is.finite(y)] <- stats::median(finite_y, na.rm = TRUE)
-
-  candidates <- list(gompertz = mean_gompertz(), logistic = mean_logistic())
-  fits <- lapply(candidates, fit_mean_curve_once, y = y, index = index)
-  tab <- data.frame(
-    family = names(fits),
-    rmse = vapply(fits, function(x) x$metrics[["rmse"]], numeric(1)),
-    r2 = vapply(fits, function(x) x$metrics[["r2"]], numeric(1)),
-    logLik = vapply(fits, function(x) x$metrics[["logLik"]], numeric(1)),
-    AIC = vapply(fits, function(x) x$metrics[["AIC"]], numeric(1)),
-    BIC = vapply(fits, function(x) x$metrics[["BIC"]], numeric(1)),
-    stringsAsFactors = FALSE
-  )
-
-  if (criterion == "rmse") {
-    best <- tab$family[which.min(tab$rmse)]
-    g <- tab$rmse[tab$family == "gompertz"]
-    b <- min(tab$rmse, na.rm = TRUE)
-    if (is.finite(g) && is.finite(b) && g <= b * (1 + tie_tol)) best <- "gompertz"
-  } else {
-    metric <- tab[[criterion]]
-    best <- tab$family[which.max(metric)]
-    g <- metric[tab$family == "gompertz"]
-    b <- max(metric, na.rm = TRUE)
-    if (is.finite(g) && is.finite(b) && abs(b - g) <= max(abs(b), 1) * tie_tol) best <- "gompertz"
-  }
-
-  tab$selected <- tab$family == best
-  list(mean = candidates[[best]], model_selection = tab)
 }
 
 split_diff_theta <- function(theta) {
   list(env1 = theta[1:3], env2 = theta[4:6])
 }
 
-fill_nonfinite_curve <- function(y, label = "curve") {
-  finite_y <- y[is.finite(y)]
-  if (!length(finite_y)) stop(label, " is all NA or non-finite.", call. = FALSE)
-  y[!is.finite(y)] <- stats::median(finite_y, na.rm = TRUE)
-  y
+split_joint_index <- function(index) {
+  index <- as.numeric(index)
+  if (length(index) %% 2L != 0L) {
+    stop("A stacked two-environment index must have even length.", call. = FALSE)
+  }
+  n_time <- length(index) %/% 2L
+  env1 <- index[seq_len(n_time)]
+  env2 <- index[n_time + seq_len(n_time)]
+  scale <- max(1, max(abs(c(env1, env2))))
+  if (max(abs(env1 - env2)) > 1e-10 * scale) {
+    stop("The first joint-model release requires identical environment time schedules.", call. = FALSE)
+  }
+  env1
 }
 
-make_sigmoid_diff_mean <- function(base_mean,
-                                   init_theta = NULL,
-                                   criterion = "rmse",
-                                   model_selection = NULL) {
-  base_mean <- validate_mean_fun(base_mean)
-  if (!identical(base_mean$family, "sigmoid")) {
-    stop("base_mean for sigmoid difference must be Gompertz or logistic.", call. = FALSE)
-  }
+make_logistic_joint_mean <- function(init_theta = NULL) {
+  base_mean <- mean_logistic()
   par_names <- c(paste0("E1_", base_mean$par_names), paste0("E2_", base_mean$par_names))
   if (is.null(init_theta)) {
-    init_theta <- rep(0, length(par_names))
-    names(init_theta) <- par_names
+    init_theta <- c(A = 1, K = 1, T0 = 0, A = 1, K = 1, T0 = 0)
   }
+  init_theta <- as.numeric(init_theta)
+  if (length(init_theta) != 6L || any(!is.finite(init_theta))) {
+    stop("init_theta for the joint logistic mean must contain six finite values.", call. = FALSE)
+  }
+  names(init_theta) <- par_names
+
   out <- list(
-    name = paste0(base_mean$name, "_diff"),
-    family = "sigmoid_diff",
-    base_family = base_mean$name,
+    name = "logistic_joint",
+    builtin_id = "logistic_joint",
+    family = "sigmoid_joint",
+    base_family = "logistic",
     base_mean = base_mean,
-    criterion = criterion,
-    model_selection = model_selection,
-    npar = length(par_names),
+    npar = 6L,
     par_names = par_names,
     mu = function(theta, index) {
+      time <- split_joint_index(index)
       th <- split_diff_theta(theta)
-      base_mean$mu(th$env2, index) - base_mean$mu(th$env1, index)
+      c(base_mean$mu(th$env1, time), base_mean$mu(th$env2, time))
     },
     jac = function(theta, index) {
+      time <- split_joint_index(index)
       th <- split_diff_theta(theta)
-      J1 <- base_mean$jac(th$env1, index)
-      J2 <- base_mean$jac(th$env2, index)
-      out_j <- cbind(-J1, J2)
+      J1 <- base_mean$jac(th$env1, time)
+      J2 <- base_mean$jac(th$env2, time)
+      out_j <- rbind(cbind(J1, matrix(0, nrow(J1), 3L)),
+                     cbind(matrix(0, nrow(J2), 3L), J2))
       colnames(out_j) <- par_names
       out_j
     },
-    init = function(pheno, index) {
-      init_theta
-    },
+    init = function(pheno, index) init_theta,
     clip = function(theta_mat, index) {
-      e1 <- base_mean$clip(theta_mat[, 1:3, drop = FALSE], index)
-      e2 <- base_mean$clip(theta_mat[, 4:6, drop = FALSE], index)
+      time <- split_joint_index(index)
+      e1 <- base_mean$clip(theta_mat[, 1:3, drop = FALSE], time)
+      e2 <- base_mean$clip(theta_mat[, 4:6, drop = FALSE], time)
       out_mat <- cbind(e1, e2)
       colnames(out_mat) <- par_names
       out_mat
@@ -499,117 +493,8 @@ make_sigmoid_diff_mean <- function(base_mean,
       env1 <- base_mean$mu(th$env1, index)
       env2 <- base_mean$mu(th$env2, index)
       list(env1 = env1, env2 = env2, diff = env2 - env1)
-    },
-    component_effect = function(theta, beta, index) {
-      th <- split_diff_theta(theta)
-      be <- split_diff_theta(beta)
-      env1 <- base_mean$mu(th$env1 + be$env1, index) - base_mean$mu(th$env1, index)
-      env2 <- base_mean$mu(th$env2 + be$env2, index) - base_mean$mu(th$env2, index)
-      list(env1 = env1, env2 = env2, diff = env2 - env1)
     }
   )
   class(out) <- c("mixfunmap_mean", "list")
   out
-}
-
-select_sigmoid_diff_family <- function(pheno_env1,
-                                       pheno_env2,
-                                       index,
-                                       criterion = c("rmse"),
-                                       tie_tol = 0.01) {
-  criterion <- match.arg(criterion)
-  y1 <- fill_nonfinite_curve(rowMeans(as.matrix(pheno_env1), na.rm = TRUE), "env1 mean curve")
-  y2 <- fill_nonfinite_curve(rowMeans(as.matrix(pheno_env2), na.rm = TRUE), "env2 mean curve")
-  candidates <- list(gompertz = mean_gompertz(), logistic = mean_logistic())
-  rows <- lapply(names(candidates), function(fam) {
-    mf <- candidates[[fam]]
-    fit1 <- fit_mean_curve_once(mf, y1, index)
-    fit2 <- fit_mean_curve_once(mf, y2, index)
-    rss_total <- fit1$metrics[["rss"]] + fit2$metrics[["rss"]]
-    n_total <- fit1$metrics[["n"]] + fit2$metrics[["n"]]
-    data.frame(
-      family = fam,
-      rmse = sqrt(rss_total / max(n_total, 1)),
-      env1_rmse = fit1$metrics[["rmse"]],
-      env2_rmse = fit2$metrics[["rmse"]],
-      rss = rss_total,
-      n = n_total,
-      stringsAsFactors = FALSE
-    )
-  })
-  tab <- do.call(rbind, rows)
-  best <- tab$family[which.min(tab$rmse)]
-  g <- tab$rmse[tab$family == "gompertz"]
-  b <- min(tab$rmse, na.rm = TRUE)
-  if (is.finite(g) && is.finite(b) && g <= b * (1 + tie_tol)) best <- "gompertz"
-  tab$selected <- tab$family == best
-
-  best_mean <- candidates[[best]]
-  init1 <- fit_mean_curve_once(best_mean, y1, index)$theta
-  init2 <- fit_mean_curve_once(best_mean, y2, index)$theta
-  list(
-    mean = make_sigmoid_diff_mean(
-      best_mean,
-      init_theta = c(init1, init2),
-      criterion = criterion,
-      model_selection = tab
-    ),
-    model_selection = tab
-  )
-}
-
-mean_sigmoid_diff <- function(family = c("auto", "gompertz", "logistic"),
-                              criterion = c("rmse"),
-                              tie_tol = 0.01) {
-  family <- match.arg(family)
-  criterion <- match.arg(criterion)
-  if (family == "gompertz") {
-    out <- list(name = "sigmoid_diff_auto", auto_type = "sigmoid_diff", family = "gompertz", criterion = criterion)
-  } else if (family == "logistic") {
-    out <- list(name = "sigmoid_diff_auto", auto_type = "sigmoid_diff", family = "logistic", criterion = criterion)
-  } else {
-    out <- list(
-      name = "sigmoid_diff_auto",
-      auto_type = "sigmoid_diff",
-      family = "auto",
-      candidates = c("gompertz", "logistic"),
-      criterion = criterion,
-      tie_tol = tie_tol
-    )
-  }
-  class(out) <- c("mixfunmap_diff_mean_auto", "list")
-  out
-}
-
-resolve_diff_mean_fun <- function(mean,
-                                  pheno_env1,
-                                  pheno_env2,
-                                  index) {
-  if (inherits(mean, "mixfunmap_mean") && identical(mean$family, "sigmoid_diff")) return(mean)
-  if (is.character(mean)) mean <- mean_sigmoid_diff(family = mean[1])
-  if (!inherits(mean, "mixfunmap_diff_mean_auto")) {
-    stop("mean must be created by mean_sigmoid_diff() for two-environment difference fits.", call. = FALSE)
-  }
-
-  if (identical(mean$family, "auto")) {
-    sel <- select_sigmoid_diff_family(
-      pheno_env1 = pheno_env1,
-      pheno_env2 = pheno_env2,
-      index = index,
-      criterion = mean$criterion,
-      tie_tol = mean$tie_tol
-    )
-    return(sel$mean)
-  }
-
-  base_mean <- if (identical(mean$family, "gompertz")) mean_gompertz() else mean_logistic()
-  y1 <- fill_nonfinite_curve(rowMeans(as.matrix(pheno_env1), na.rm = TRUE), "env1 mean curve")
-  y2 <- fill_nonfinite_curve(rowMeans(as.matrix(pheno_env2), na.rm = TRUE), "env2 mean curve")
-  init1 <- fit_mean_curve_once(base_mean, y1, index)$theta
-  init2 <- fit_mean_curve_once(base_mean, y2, index)$theta
-  make_sigmoid_diff_mean(
-    base_mean,
-    init_theta = c(init1, init2),
-    criterion = mean$criterion
-  )
 }

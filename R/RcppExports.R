@@ -9,19 +9,27 @@ build_linearized_mats_cpp <- function(pheno, time, theta, Xfix) {
     .Call(`_mixFunMap_build_linearized_mats_cpp`, pheno, time, theta, Xfix)
 }
 
-build_V_cpp <- function(Z, K, tau2, Sigma) {
-    .Call(`_mixFunMap_build_V_cpp`, Z, K, tau2, Sigma)
-}
-
 reml_nll_dense_cpp <- function(var_vec, y, X, Z, K, n_time, p, jitter = 1e-8) {
     .Call(`_mixFunMap_reml_nll_dense_cpp`, var_vec, y, X, Z, K, n_time, p, jitter)
+}
+
+reml_nll_henderson_cpp <- function(y, X, Z, Kinv, logdetK, tau2, Sigma, residual_jitter = 1e-8, fixed_jitter = 1e-10) {
+    .Call(`_mixFunMap_reml_nll_henderson_cpp`, y, X, Z, Kinv, logdetK, tau2, Sigma, residual_jitter, fixed_jitter)
+}
+
+reml_nll_henderson_gpar_cpp <- function(y, X, Z, Kinv, logdetK, Gpar, Sigma, residual_jitter = 1e-8, fixed_jitter = 1e-10) {
+    .Call(`_mixFunMap_reml_nll_henderson_gpar_cpp`, y, X, Z, Kinv, logdetK, Gpar, Sigma, residual_jitter, fixed_jitter)
 }
 
 solve_lmm_dense_cpp <- function(y, X, Z, K, phi, gamma, tau2, n_time, jitter = 1e-8) {
     .Call(`_mixFunMap_solve_lmm_dense_cpp`, y, X, Z, K, phi, gamma, tau2, n_time, jitter)
 }
 
-solve_lmm_henderson_cpp <- function(y, X, Z, K, phi, gamma, tau2, n_time, jitter = 1e-8) {
-    .Call(`_mixFunMap_solve_lmm_henderson_cpp`, y, X, Z, K, phi, gamma, tau2, n_time, jitter)
+solve_lmm_henderson_sigma_cpp <- function(y, X, Z, K, tau2, Sigma, residual_jitter = 1e-8, fixed_jitter = 1e-10) {
+    .Call(`_mixFunMap_solve_lmm_henderson_sigma_cpp`, y, X, Z, K, tau2, Sigma, residual_jitter, fixed_jitter)
+}
+
+solve_lmm_henderson_gpar_sigma_cpp <- function(y, X, Z, K, Gpar, Sigma, residual_jitter = 1e-8, fixed_jitter = 1e-10) {
+    .Call(`_mixFunMap_solve_lmm_henderson_gpar_sigma_cpp`, y, X, Z, K, Gpar, Sigma, residual_jitter, fixed_jitter)
 }
 

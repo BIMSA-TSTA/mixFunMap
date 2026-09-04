@@ -1,0 +1,10 @@
+^\.git$
+^\.gitignore$
+^\.claude$
+^\.Rproj\.user$
+^.*\.Rproj$
+^\.Rhistory$
+^\.RData$
+^\.Ruserdata$
+^.*\.Rcheck$
+^src/.*\.(o|so|dll|dylib)$

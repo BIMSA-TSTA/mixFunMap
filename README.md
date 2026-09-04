@@ -1,126 +1,190 @@
 # mixFunMap
 
-`mixFunMap` is an early R package prototype for mixed functional mapping of
-dynamic traits. The first implementation focuses on the existing Gompertz
-Q+K model:
+`mixFunMap` implements the mixed functional mapping workflow described in the
+companion manuscript. Version 0.1.0 is the manuscript-aligned research release.
 
-- Gompertz mean curve for dynamic traits.
-- Population structure or covariates through `Q`.
-- Kinship correction through `K`.
-- P3D-style null variance estimation and SNP scanning.
-- Joint Wald test for SNP effects on curve parameters.
+The package models a dynamic phenotype as a prespecified mean trajectory with
+Q+K mixed-model correction, estimates the SNP-free model once, and reuses its
+variance components during marker scanning.
 
-This package is being refactored from the working scripts in `code/`.
+## Data layout
 
-## Unified workflow
+- `pheno`: time/index points by samples.
+- `geno`: markers by samples.
+- `Q`: samples by population-structure covariates.
+- `K`: samples by samples kinship matrix.
+- `index`: one numeric value per phenotype row.
 
-The recommended package workflow is now:
+Named samples are aligned and audited by `prepare_mixfunmap_inputs()` or by the
+high-level fitting functions.
 
 ```r
 library(mixFunMap)
 
-sim <- simulate_gompertz_qtl(n = 80, m = 150, target_snr = 6)
+inputs <- prepare_mixfunmap_inputs(
+  pheno = pheno,
+  geno = geno,
+  Q = Q,
+  K = K,
+  index = time
+)
+```
 
+## Mean trajectories
+
+The default logistic mean is
+
+```text
+A / (1 + exp(-K * (t - T0)))
+```
+
+The standard Gompertz mean is
+
+```text
+A * exp(-exp(-K * (t - T0)))
+```
+
+and satisfies `mu(T0) = A/e` with maximum slope `A*K/e`. Both models use the
+parameter names `A`, `K`, and `T0`.
+
+```r
+logistic <- mean_logistic()
+gompertz <- mean_gompertz()
+lop4 <- mean_lop(degree = 4)
+lop_bic <- mean_lop(degree = "auto", criterion = "BIC")
+```
+
+Sigmoid families are selected explicitly. Automatic logistic-versus-Gompertz
+selection is intentionally not part of the manuscript-aligned API.
+
+## Single-environment analysis
+
+```r
 fit <- fit_mixfunmap(
-  pheno = sim$pheno,
-  index = sim$time,
-  Q = sim$Q,
-  K = sim$K,
-  mean = mean_sigmoid(family = "auto", criterion = "rmse"),
-  engine = "auto",
-  max_outer = 6,
-  verbose = FALSE
+  pheno = pheno,
+  index = time,
+  Q = Q,
+  K = K,
+  geno = geno,
+  mean = mean_logistic()
 )
 
-scan <- scan_mixfunmap(fit, sim$geno, max_outer_snp = 2)
-eff <- estimate_effect(scan, snp = "top")
+scan <- scan_mixfunmap(fit, test = "wald")
+curves <- estimate_genotype_curves(fit, scan, snp = "top")
+genetic_sd <- estimate_genetic_sd(fit, index = time)
 
 plot_fit(fit)
 plot_qq(scan)
 plot_manhattan(scan)
-plot_effect(eff)
 ```
 
-Plotting helpers return `ggplot` objects, so they can be customized or saved
-with `ggplot2::ggsave()`.
-
-`mean_sigmoid(family = "auto")` compares Gompertz and logistic mean curves
-using all samples before genome-wide scanning. Because both curves use three
-parameters, the default selection criterion is goodness of fit (`rmse`) rather
-than AIC/BIC.
-
-## LOP flexible trajectory
-
-For trajectories without a clear sigmoid form, use Legendre orthogonal
-polynomials:
+Selected curve parameters or general linear hypotheses can be tested with
+`snp_effect_parameters` and `snp_contrast`:
 
 ```r
-fit_lop <- fit_mixfunmap(
-  pheno = sim$pheno,
-  index = sim$time,
-  Q = sim$Q,
-  K = sim$K,
-  mean = mean_lop(degree = "auto", criterion = "BIC"),
-  verbose = FALSE
+scan_AK <- scan_mixfunmap(
+  fit,
+  test = "wald",
+  snp_effect_parameters = c("A", "K")
+)
+
+contrast <- matrix(c(1, -1), nrow = 1,
+                   dimnames = list("A_minus_K" = c("A", "K")))
+scan_contrast <- scan_mixfunmap(
+  fit,
+  test = "wald",
+  snp_effect_parameters = c("A", "K"),
+  snp_contrast = contrast
 )
 ```
 
-LOP degree selection is based on the population-average trajectory and is fixed
-before SNP scanning. It is not re-selected marker by marker.
+`test = "p3d_lrt"` and `qkfunmap_scan()` remain available for the manuscript
+simulation/reproduction workflow. Wald scanning is the primary public path.
 
-## Two-environment sigmoid difference
+## User-defined mean and Jacobian
 
-For plasticity or treatment-response traits measured in two environments:
+Use `mean_custom()` when the required trajectory is not one of the built-in
+families. The mean and Jacobian must use the same parameter order declared in
+`par_names`.
 
 ```r
-fit_diff <- fit_mixfunmap_diff(
-  pheno_env1 = y_control,
-  pheno_env2 = y_treatment,
+quadratic_mean <- mean_custom(
+  mu = function(theta, index) {
+    theta[1] + theta[2] * index + theta[3] * index^2
+  },
+  jac = function(theta, index) {
+    cbind(B0 = 1, B1 = index, B2 = index^2)
+  },
+  init = c(B0 = 0, B1 = 0, B2 = 0),
+  par_names = c("B0", "B1", "B2"),
+  name = "quadratic"
+)
+
+fit_custom <- fit_mixfunmap(
+  pheno = pheno,
   index = time,
   Q = Q,
   K = K,
-  mean = mean_sigmoid_diff(family = "auto"),
-  cov_model = "sad1_sum",
-  verbose = FALSE
+  mean = quadratic_mean
+)
+scan_custom <- scan_mixfunmap(fit_custom, geno = geno, test = "wald")
+```
+
+`init` may instead be `function(pheno, index)`. An optional
+`clip(theta_mat, index)` function may enforce model-specific constraints and
+must return a matrix with unchanged dimensions. Custom mean closures used in a
+multicore scan must be serializable. The current joint two-environment model is
+restricted to the built-in logistic mean.
+
+## Joint two-environment GxE analysis
+
+The joint model fits separate logistic parameters for both environments and
+tests the three-parameter hypothesis
+`beta_env2 - beta_env1 = 0` for `A`, `K`, and `T0`.
+
+```r
+fit_joint <- fit_mixfunmap_joint(
+  pheno_env1 = pheno_control,
+  pheno_env2 = pheno_stress,
+  index = time,
+  Q = Q,
+  K = K,
+  geno = geno / 2,
+  mean = mean_logistic(),
+  cov_model = "correlated",
+  kinship_cov = "diagonal",
+  phi_mode = "fixed_one"
 )
 
-scan_diff <- scan_mixfunmap(fit_diff, geno, max_outer_snp = 2)
-eff_diff <- estimate_effect(scan_diff, snp = "top")
+scan_joint <- scan_mixfunmap(
+  fit_joint,
+  geno = geno / 2,
+  test = "parameter_gxe",
+  genetic_model = "additive",
+  genotype_levels = c(0, 1),
+  gxe_statistics = "wald",
+  primary_gxe = "wald"
+)
 
-plot_diff_fit(fit_diff)
-plot_effect(eff_diff)
+plot_joint_fit(fit_joint)
 ```
 
-The difference module compares only `gompertz + gompertz` against
-`logistic + logistic` when `family = "auto"`. Mixed families across
-environments are intentionally not supported in the first implementation.
-The default residual model for the difference curve is
-`Sigma_D = Sigma_env1 + Sigma_env2`.
+`cov_model = "correlated"` estimates a cross-environment residual correlation;
+`"independent"` fixes it to zero. Parameter-level kinship random effects follow
+the diagonal covariance used in the manuscript.
 
-## Simulation quick start
+## Manuscript comparators
+
+The package retains the comparator implementations used by the analysis
+scripts:
 
 ```r
-library(mixFunMap)
-
-sim <- simulate_gompertz_qtl(n = 80, m = 150, target_snr = 6)
-run <- run_simulation_once(sim, model = "QK")
-evaluate_scan_once(run$scan, qtl = sim$qtl, effect = sim$effect)
-
-power_res <- benchmark_power(n_rep = 5, n = 80, m = 150)
-summarise_simulation(power_res, group_vars = c("model", "effect_id"))
+ordinary_fit <- fit_ordinary_funmap(pheno, time)
+ordinary_scan <- scan_ordinary_funmap(
+  pheno, geno, time, null_fit = ordinary_fit
+)
+minp_scan <- scan_minp_gmmat(pheno, geno, time, Q = Q, K = K)
 ```
 
-## Solver options
-
-Installed builds can use the accelerated C++ solvers:
-
-```r
-fit0 <- qkfunmap_null(pheno, t = time, K = K, solver = "henderson")
-scan <- qkfunmap_scan(fit0, geno, solver = "henderson", cores = 4)
-```
-
-Available solvers are:
-
-- `"henderson"`: C++ Henderson mixed model equation solver; default and fastest for larger `n`.
-- `"cpp_dense"`: C++ implementation of the original dense marginal covariance solver.
-- `"R_dense"`: original R implementation, kept for debugging and validation.
+The exact optional arguments and returned diagnostics are documented in the
+function help pages.

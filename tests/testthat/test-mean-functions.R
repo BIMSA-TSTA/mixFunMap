@@ -33,17 +33,55 @@ test_that("mean-function constructors expose the common interface", {
   }
 })
 
-test_that("automatic sigmoid selection records a selected family", {
-  set.seed(1)
-  time <- seq(1, 6, length.out = 8)
-  theta <- c(A = 1.2, um = 0.25, lam = 3.4)
-  pheno <- sapply(seq_len(8), function(i) {
-    gompertz_mu(theta, time) + stats::rnorm(length(time), sd = 0.01)
-  })
+test_that("custom mean constructor validates and resolves a general contract", {
+  index <- 0:4
+  pheno <- matrix(rep(1 + 2 * index, 4), nrow = length(index))
+  mf <- mean_custom(
+    mu = function(theta, index) theta[1] + theta[2] * index,
+    jac = function(theta, index) cbind(B0 = 1, B1 = index),
+    init = c(B0 = 1, B1 = 2),
+    par_names = c("B0", "B1"),
+    name = "linear"
+  )
 
-  mf <- resolve_mean_fun(mean_sigmoid(family = "auto"), pheno = pheno, index = time)
   expect_s3_class(mf, "mixfunmap_mean")
-  expect_true(mf$name %in% c("gompertz", "logistic"))
-  expect_true(is.data.frame(mf$model_selection))
-  expect_true(any(mf$model_selection$selected))
+  expect_identical(mf$family, "custom")
+  expect_null(mf$builtin_id)
+  expect_identical(resolve_mean_fun(mf, pheno, index)$par_names, c("B0", "B1"))
+  expect_identical(as_mean_fun()$name, "logistic")
+
+  expect_error(
+    mean_custom(function(theta, index) index, function(theta, index) matrix(1),
+                init = 1, par_names = "not valid"),
+    "syntactically valid"
+  )
+  bad_mu <- mean_custom(
+    function(theta, index) 1,
+    function(theta, index) matrix(1, length(index), 1),
+    init = 1,
+    par_names = "B0"
+  )
+  expect_error(resolve_mean_fun(bad_mu, pheno, index), "one finite numeric value")
+  bad_jac <- mean_custom(
+    function(theta, index) rep(theta, length(index)),
+    function(theta, index) matrix(1, 1, 1),
+    init = 1,
+    par_names = "B0"
+  )
+  expect_error(resolve_mean_fun(bad_jac, pheno, index), "length.index.")
+})
+
+test_that("a custom module named gompertz never activates the built-in path", {
+  index <- 0:3
+  mf <- mean_custom(
+    mu = function(theta, index) theta[1] + theta[2] * index,
+    jac = function(theta, index) cbind(B0 = 1, B1 = index),
+    init = c(1, 2),
+    par_names = c("B0", "B1"),
+    name = "gompertz"
+  )
+  theta <- rbind(c(1, 2), c(2, 3))
+  expected <- vapply(seq_len(nrow(theta)), function(i) mf$mu(theta[i, ], index),
+                     numeric(length(index)))
+  expect_equal(mixFunMap:::predict_curve_matrix(theta, index, mf), expected)
 })
