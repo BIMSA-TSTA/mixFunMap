@@ -101,8 +101,13 @@ fit <- fit_mixfunmap(
 )
 
 scan <- scan_mixfunmap(fit, test = "wald")
-curves <- estimate_genotype_curves(fit, scan, snp = "top")
-genetic_sd <- estimate_genetic_sd(fit, index = time)
+curves <- estimate_genotype_curves(
+  scan,
+  geno = geno,
+  snp = "top",
+  background = "refit"
+)
+genetic_sd <- estimate_genetic_sd(curves, method = "conditional")
 
 plot_fit(fit)
 plot_qq(scan)
