@@ -7,6 +7,37 @@ The package models a dynamic phenotype as a prespecified mean trajectory with
 Q+K mixed-model correction, estimates the SNP-free model once, and reuses its
 variance components during marker scanning.
 
+## Key features
+
+- Logistic, standard Gompertz, Legendre polynomial (LOP), and user-defined
+  mean trajectories with analytic Jacobians.
+- Q+K correction for population structure and kinship, with P3D reuse of
+  null-model variance components during genome-wide scanning.
+- Full-parameter, selected-parameter, and general linear Wald tests for marker
+  effects on trajectory parameters.
+- A joint two-environment logistic model with a three-degree-of-freedom
+  genotype-by-environment Wald test.
+- Genotype-specific curve reconstruction, dynamic genetic standard deviations,
+  diagnostic plots, and manuscript comparator methods.
+
+## Installation
+
+Install the manuscript-aligned release directly from GitHub:
+
+```r
+if (!requireNamespace("remotes", quietly = TRUE)) {
+  install.packages("remotes")
+}
+remotes::install_github("BIMSA-TSTA/mixFunMap", ref = "v0.1.0")
+
+library(mixFunMap)
+packageVersion("mixFunMap")
+```
+
+Installation from source requires a C++17 compiler. On Windows, install the
+Rtools version matching your R installation. Package imports are installed by
+`remotes`; `GMMAT` is optional and is needed only for the minP comparator.
+
 ## Data layout
 
 - `pheno`: time/index points by samples.
@@ -77,6 +108,12 @@ plot_fit(fit)
 plot_qq(scan)
 plot_manhattan(scan)
 ```
+
+The fitted object contains the selected mean module, aligned sample metadata,
+estimated trajectory parameters, and null-model variance components. The scan
+object stores one row per marker in `scan$beta`, including parameter-effect
+estimates, test statistics, p-values, convergence indicators, and adjusted
+p-values where applicable.
 
 Selected curve parameters or general linear hypotheses can be tested with
 `snp_effect_parameters` and `snp_contrast`:
@@ -188,3 +225,27 @@ minp_scan <- scan_minp_gmmat(pheno, geno, time, Q = Q, K = K)
 
 The exact optional arguments and returned diagnostics are documented in the
 function help pages.
+
+## Manuscript reproduction
+
+Analysis-ready inputs, frozen results, and the scripts used for the simulation
+study and four real-data applications are available in the
+[mixFunMap Real-data-analysis repository](https://github.com/BIMSA-TSTA/mixFunMap_Real-data-analysis).
+Running a script in its default mode redraws the corresponding main-text and
+supplementary figures from the frozen results. Its optional `full` mode reruns
+model fitting and genome-wide scans from the supplied inputs. The repository
+README and script headers document the required packages, commands, model
+settings, quality-control steps, and data provenance.
+
+For help with the main workflow, start with:
+
+```r
+help(package = "mixFunMap")
+?fit_mixfunmap
+?scan_mixfunmap
+?mean_custom
+```
+
+## License
+
+`mixFunMap` is distributed under the MIT License. See `LICENSE` for details.
