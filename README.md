@@ -131,7 +131,7 @@ scan_AK <- scan_mixfunmap(
 )
 
 contrast <- matrix(c(1, -1), nrow = 1,
-                   dimnames = list("A_minus_K" = c("A", "K")))
+                   dimnames = list("A_minus_K", c("A", "K")))
 scan_contrast <- scan_mixfunmap(
   fit,
   test = "wald",
