@@ -6,11 +6,11 @@
 
 Source installation requires a C++17 compiler. On Windows, install the Rtools release that matches your R version.
 
-**Install from GitHub** in a fresh R session.
+**Install version 0.1.1 from GitHub** in a fresh R session.
 
 ```r
 if (!requireNamespace("remotes", quietly = TRUE)) install.packages("remotes")
-remotes::install_github("BIMSA-TSTA/mixFunMap", upgrade = "never")
+remotes::install_github("BIMSA-TSTA/mixFunMap", ref = "v0.1.1", upgrade = "never")
 ```
 
 **Install from a local checkout** by starting R at the root of this repository, where `DESCRIPTION` and `NAMESPACE` are located.
@@ -22,7 +22,7 @@ if (length(missing)) install.packages(missing)
 install.packages(normalizePath("."), repos = NULL, type = "source", INSTALL_opts = "--clean")
 ```
 
-The [manuscript scripts and data](https://github.com/BIMSA-TSTA/mixFunMap_Real-data-analysis) are in a separate repository. The examples below are self-contained.
+The [manuscript scripts and data](https://github.com/BIMSA-TSTA/mixFunMap_Real-data-analysis/tree/v0.1.1) are in a separate repository. The examples below are self-contained.
 
 ## Usage
 

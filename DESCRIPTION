@@ -1,7 +1,7 @@
 Package: mixFunMap
 Type: Package
 Title: Mixed Functional Mapping for Dynamic Traits
-Version: 0.1.0.9005.5
+Version: 0.1.1
 Authors@R:
     person("mixFunMap", "Developers", role = c("aut", "cre"),
            email = "maintainer@example.com")
