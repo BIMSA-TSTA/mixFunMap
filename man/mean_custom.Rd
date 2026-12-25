@@ -19,6 +19,8 @@ mean_custom(mu, jac, init, par_names, clip = NULL, name = "custom")
 \description{
 Creates a validated mean-function object accepted by \code{fit_mixfunmap()}.
 The user supplies both the mean vector and its analytic Jacobian.
+Include the resulting module in the candidate list for
+\code{\link{compare_mean_models}} or \code{\link{mean_auto}}.
 }
 \details{
 The parameter order in \code{mu}, \code{jac}, \code{init}, and \code{clip}

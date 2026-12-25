@@ -348,6 +348,11 @@ validate_mean_fun <- function(mean) {
 }
 
 validate_mean_runtime <- function(mean, pheno, index) {
+  checked_mean_start(mean, pheno, index)
+  mean
+}
+
+checked_mean_start <- function(mean, pheno, index) {
   mean <- validate_mean_fun(mean)
   pheno <- as.matrix(pheno)
   index <- as.numeric(index)
@@ -385,7 +390,7 @@ validate_mean_runtime <- function(mean, pheno, index) {
       any(!is.finite(jacobian))) {
     stop("mean$jac must return a finite length(index) by mean$npar numeric matrix.", call. = FALSE)
   }
-  mean
+  theta
 }
 
 as_mean_fun <- function(mean = mean_logistic()) {
@@ -402,6 +407,11 @@ as_mean_fun <- function(mean = mean_logistic()) {
 resolve_mean_fun <- function(mean, pheno, index) {
   mean <- as_mean_fun(mean)
   if (!is_auto_mean(mean)) return(validate_mean_runtime(mean, pheno, index))
+
+  if (identical(mean$auto_type, "compare")) {
+    return(compare_mean_models(pheno, index, candidates = mean$candidates,
+                               criterion = mean$criterion)$best_mean)
+  }
 
   if (identical(mean$auto_type, "lop")) {
     sel <- select_lop_degree(

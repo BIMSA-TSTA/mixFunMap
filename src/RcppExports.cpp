@@ -2,6 +2,7 @@
 // Generator token: 10BE3573-1514-4C36-9D1C-5A225CD40393
 
 #include <RcppArmadillo.h>
+#include <RcppEigen.h>
 #include <Rcpp.h>
 
 using namespace Rcpp;
@@ -11,6 +12,65 @@ Rcpp::Rostream<true>&  Rcpp::Rcout = Rcpp::Rcpp_cout_get();
 Rcpp::Rostream<false>& Rcpp::Rcerr = Rcpp::Rcpp_cerr_get();
 #endif
 
+// full_reml_score_cpp
+Rcpp::List full_reml_score_cpp(Rcpp::NumericVector y, Rcpp::NumericMatrix X, Rcpp::NumericMatrix J, Rcpp::NumericMatrix Kinv, double logdetK, Rcpp::NumericMatrix L, Rcpp::NumericMatrix Sigma);
+RcppExport SEXP _mixFunMap_full_reml_score_cpp(SEXP ySEXP, SEXP XSEXP, SEXP JSEXP, SEXP KinvSEXP, SEXP logdetKSEXP, SEXP LSEXP, SEXP SigmaSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type y(ySEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type X(XSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type J(JSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type Kinv(KinvSEXP);
+    Rcpp::traits::input_parameter< double >::type logdetK(logdetKSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type L(LSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type Sigma(SigmaSEXP);
+    rcpp_result_gen = Rcpp::wrap(full_reml_score_cpp(y, X, J, Kinv, logdetK, L, Sigma));
+    return rcpp_result_gen;
+END_RCPP
+}
+// logistic_linearization_cpp
+Rcpp::List logistic_linearization_cpp(const arma::mat& pheno, const arma::vec& time, const arma::mat& theta, const arma::mat& Xfix, const Rcpp::LogicalMatrix& mask);
+RcppExport SEXP _mixFunMap_logistic_linearization_cpp(SEXP phenoSEXP, SEXP timeSEXP, SEXP thetaSEXP, SEXP XfixSEXP, SEXP maskSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type pheno(phenoSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type time(timeSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type theta(thetaSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Xfix(XfixSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::LogicalMatrix& >::type mask(maskSEXP);
+    rcpp_result_gen = Rcpp::wrap(logistic_linearization_cpp(pheno, time, theta, Xfix, mask));
+    return rcpp_result_gen;
+END_RCPP
+}
+// curve_progress_cpp
+Rcpp::List curve_progress_cpp(const arma::mat& theta, const arma::vec& time, const std::string& kind, const arma::mat& last);
+RcppExport SEXP _mixFunMap_curve_progress_cpp(SEXP thetaSEXP, SEXP timeSEXP, SEXP kindSEXP, SEXP lastSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type theta(thetaSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type time(timeSEXP);
+    Rcpp::traits::input_parameter< const std::string& >::type kind(kindSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type last(lastSEXP);
+    rcpp_result_gen = Rcpp::wrap(curve_progress_cpp(theta, time, kind, last));
+    return rcpp_result_gen;
+END_RCPP
+}
+// joint_sad_precision_cpp
+Rcpp::List joint_sad_precision_cpp(int nt, double phi, const arma::mat& env, double jitter);
+RcppExport SEXP _mixFunMap_joint_sad_precision_cpp(SEXP ntSEXP, SEXP phiSEXP, SEXP envSEXP, SEXP jitterSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< int >::type nt(ntSEXP);
+    Rcpp::traits::input_parameter< double >::type phi(phiSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type env(envSEXP);
+    Rcpp::traits::input_parameter< double >::type jitter(jitterSEXP);
+    rcpp_result_gen = Rcpp::wrap(joint_sad_precision_cpp(nt, phi, env, jitter));
+    return rcpp_result_gen;
+END_RCPP
+}
 // gompertz_mu_matrix_cpp
 arma::mat gompertz_mu_matrix_cpp(const arma::mat& theta, const arma::vec& time);
 RcppExport SEXP _mixFunMap_gompertz_mu_matrix_cpp(SEXP thetaSEXP, SEXP timeSEXP) {
@@ -93,6 +153,25 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// reml_henderson_block_cpp
+double reml_henderson_block_cpp(const arma::vec& y, const arma::mat& X, const arma::sp_mat& Z, const arma::mat& Kinv, const double logdetK, const arma::mat& Gpar, const arma::mat& Sigma, const double residual_jitter, const double fixed_jitter);
+RcppExport SEXP _mixFunMap_reml_henderson_block_cpp(SEXP ySEXP, SEXP XSEXP, SEXP ZSEXP, SEXP KinvSEXP, SEXP logdetKSEXP, SEXP GparSEXP, SEXP SigmaSEXP, SEXP residual_jitterSEXP, SEXP fixed_jitterSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::vec& >::type y(ySEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type X(XSEXP);
+    Rcpp::traits::input_parameter< const arma::sp_mat& >::type Z(ZSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Kinv(KinvSEXP);
+    Rcpp::traits::input_parameter< const double >::type logdetK(logdetKSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Gpar(GparSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Sigma(SigmaSEXP);
+    Rcpp::traits::input_parameter< const double >::type residual_jitter(residual_jitterSEXP);
+    Rcpp::traits::input_parameter< const double >::type fixed_jitter(fixed_jitterSEXP);
+    rcpp_result_gen = Rcpp::wrap(reml_henderson_block_cpp(y, X, Z, Kinv, logdetK, Gpar, Sigma, residual_jitter, fixed_jitter));
+    return rcpp_result_gen;
+END_RCPP
+}
 // solve_lmm_dense_cpp
 List solve_lmm_dense_cpp(const arma::vec& y, const arma::mat& X, const arma::sp_mat& Z, const arma::mat& K, const double phi, const double gamma, const arma::vec& tau2, const int n_time, const double jitter);
 RcppExport SEXP _mixFunMap_solve_lmm_dense_cpp(SEXP ySEXP, SEXP XSEXP, SEXP ZSEXP, SEXP KSEXP, SEXP phiSEXP, SEXP gammaSEXP, SEXP tau2SEXP, SEXP n_timeSEXP, SEXP jitterSEXP) {
@@ -109,6 +188,34 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< const int >::type n_time(n_timeSEXP);
     Rcpp::traits::input_parameter< const double >::type jitter(jitterSEXP);
     rcpp_result_gen = Rcpp::wrap(solve_lmm_dense_cpp(y, X, Z, K, phi, gamma, tau2, n_time, jitter));
+    return rcpp_result_gen;
+END_RCPP
+}
+// henderson_precision_cpp
+List henderson_precision_cpp(const arma::mat& A);
+RcppExport SEXP _mixFunMap_henderson_precision_cpp(SEXP ASEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type A(ASEXP);
+    rcpp_result_gen = Rcpp::wrap(henderson_precision_cpp(A));
+    return rcpp_result_gen;
+END_RCPP
+}
+// solve_fixed_tau_cpp
+List solve_fixed_tau_cpp(const arma::vec& y, const arma::mat& X, const arma::sp_mat& Z, const arma::mat& Kinv, const double logdetK, const arma::vec& tau2, const arma::mat& Sigma);
+RcppExport SEXP _mixFunMap_solve_fixed_tau_cpp(SEXP ySEXP, SEXP XSEXP, SEXP ZSEXP, SEXP KinvSEXP, SEXP logdetKSEXP, SEXP tau2SEXP, SEXP SigmaSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::vec& >::type y(ySEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type X(XSEXP);
+    Rcpp::traits::input_parameter< const arma::sp_mat& >::type Z(ZSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Kinv(KinvSEXP);
+    Rcpp::traits::input_parameter< const double >::type logdetK(logdetKSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type tau2(tau2SEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Sigma(SigmaSEXP);
+    rcpp_result_gen = Rcpp::wrap(solve_fixed_tau_cpp(y, X, Z, Kinv, logdetK, tau2, Sigma));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -148,16 +255,75 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// solve_henderson_cached_cpp
+List solve_henderson_cached_cpp(const arma::vec& y, const arma::mat& X, const arma::sp_mat& Z, const arma::mat& Kinv, const double logdetK, const arma::mat& Gpar, const arma::mat& Sigma, const arma::mat& Rinv_cache, const double logdetSigma_cache, const double sad_phi, const double sad_gamma, const double residual_jitter, const double fixed_jitter);
+RcppExport SEXP _mixFunMap_solve_henderson_cached_cpp(SEXP ySEXP, SEXP XSEXP, SEXP ZSEXP, SEXP KinvSEXP, SEXP logdetKSEXP, SEXP GparSEXP, SEXP SigmaSEXP, SEXP Rinv_cacheSEXP, SEXP logdetSigma_cacheSEXP, SEXP sad_phiSEXP, SEXP sad_gammaSEXP, SEXP residual_jitterSEXP, SEXP fixed_jitterSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::vec& >::type y(ySEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type X(XSEXP);
+    Rcpp::traits::input_parameter< const arma::sp_mat& >::type Z(ZSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Kinv(KinvSEXP);
+    Rcpp::traits::input_parameter< const double >::type logdetK(logdetKSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Gpar(GparSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Sigma(SigmaSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Rinv_cache(Rinv_cacheSEXP);
+    Rcpp::traits::input_parameter< const double >::type logdetSigma_cache(logdetSigma_cacheSEXP);
+    Rcpp::traits::input_parameter< const double >::type sad_phi(sad_phiSEXP);
+    Rcpp::traits::input_parameter< const double >::type sad_gamma(sad_gammaSEXP);
+    Rcpp::traits::input_parameter< const double >::type residual_jitter(residual_jitterSEXP);
+    Rcpp::traits::input_parameter< const double >::type fixed_jitter(fixed_jitterSEXP);
+    rcpp_result_gen = Rcpp::wrap(solve_henderson_cached_cpp(y, X, Z, Kinv, logdetK, Gpar, Sigma, Rinv_cache, logdetSigma_cache, sad_phi, sad_gamma, residual_jitter, fixed_jitter));
+    return rcpp_result_gen;
+END_RCPP
+}
+// solve_curve_blocks_cpp
+List solve_curve_blocks_cpp(const arma::mat& pheno, const arma::vec& time, const arma::mat& theta, const arma::mat& Xfix, const Rcpp::LogicalMatrix& active, const std::string& kind, const arma::mat& Kinv, const double logdetK, const arma::mat& Gpar, const arma::mat& Sigma, const arma::mat& Rinv_cache, const double logdetSigma_cache, const double sad_phi, const double sad_gamma, const bool coef_only, const double stop_tol, const double damp);
+RcppExport SEXP _mixFunMap_solve_curve_blocks_cpp(SEXP phenoSEXP, SEXP timeSEXP, SEXP thetaSEXP, SEXP XfixSEXP, SEXP activeSEXP, SEXP kindSEXP, SEXP KinvSEXP, SEXP logdetKSEXP, SEXP GparSEXP, SEXP SigmaSEXP, SEXP Rinv_cacheSEXP, SEXP logdetSigma_cacheSEXP, SEXP sad_phiSEXP, SEXP sad_gammaSEXP, SEXP coef_onlySEXP, SEXP stop_tolSEXP, SEXP dampSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type pheno(phenoSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type time(timeSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type theta(thetaSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Xfix(XfixSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::LogicalMatrix& >::type active(activeSEXP);
+    Rcpp::traits::input_parameter< const std::string& >::type kind(kindSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Kinv(KinvSEXP);
+    Rcpp::traits::input_parameter< const double >::type logdetK(logdetKSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Gpar(GparSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Sigma(SigmaSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Rinv_cache(Rinv_cacheSEXP);
+    Rcpp::traits::input_parameter< const double >::type logdetSigma_cache(logdetSigma_cacheSEXP);
+    Rcpp::traits::input_parameter< const double >::type sad_phi(sad_phiSEXP);
+    Rcpp::traits::input_parameter< const double >::type sad_gamma(sad_gammaSEXP);
+    Rcpp::traits::input_parameter< const bool >::type coef_only(coef_onlySEXP);
+    Rcpp::traits::input_parameter< const double >::type stop_tol(stop_tolSEXP);
+    Rcpp::traits::input_parameter< const double >::type damp(dampSEXP);
+    rcpp_result_gen = Rcpp::wrap(solve_curve_blocks_cpp(pheno, time, theta, Xfix, active, kind, Kinv, logdetK, Gpar, Sigma, Rinv_cache, logdetSigma_cache, sad_phi, sad_gamma, coef_only, stop_tol, damp));
+    return rcpp_result_gen;
+END_RCPP
+}
 
 static const R_CallMethodDef CallEntries[] = {
+    {"_mixFunMap_full_reml_score_cpp", (DL_FUNC) &_mixFunMap_full_reml_score_cpp, 7},
+    {"_mixFunMap_logistic_linearization_cpp", (DL_FUNC) &_mixFunMap_logistic_linearization_cpp, 5},
+    {"_mixFunMap_curve_progress_cpp", (DL_FUNC) &_mixFunMap_curve_progress_cpp, 4},
+    {"_mixFunMap_joint_sad_precision_cpp", (DL_FUNC) &_mixFunMap_joint_sad_precision_cpp, 4},
     {"_mixFunMap_gompertz_mu_matrix_cpp", (DL_FUNC) &_mixFunMap_gompertz_mu_matrix_cpp, 2},
     {"_mixFunMap_build_linearized_mats_cpp", (DL_FUNC) &_mixFunMap_build_linearized_mats_cpp, 4},
     {"_mixFunMap_reml_nll_dense_cpp", (DL_FUNC) &_mixFunMap_reml_nll_dense_cpp, 8},
     {"_mixFunMap_reml_nll_henderson_cpp", (DL_FUNC) &_mixFunMap_reml_nll_henderson_cpp, 9},
     {"_mixFunMap_reml_nll_henderson_gpar_cpp", (DL_FUNC) &_mixFunMap_reml_nll_henderson_gpar_cpp, 9},
+    {"_mixFunMap_reml_henderson_block_cpp", (DL_FUNC) &_mixFunMap_reml_henderson_block_cpp, 9},
     {"_mixFunMap_solve_lmm_dense_cpp", (DL_FUNC) &_mixFunMap_solve_lmm_dense_cpp, 9},
+    {"_mixFunMap_henderson_precision_cpp", (DL_FUNC) &_mixFunMap_henderson_precision_cpp, 1},
+    {"_mixFunMap_solve_fixed_tau_cpp", (DL_FUNC) &_mixFunMap_solve_fixed_tau_cpp, 7},
     {"_mixFunMap_solve_lmm_henderson_sigma_cpp", (DL_FUNC) &_mixFunMap_solve_lmm_henderson_sigma_cpp, 8},
     {"_mixFunMap_solve_lmm_henderson_gpar_sigma_cpp", (DL_FUNC) &_mixFunMap_solve_lmm_henderson_gpar_sigma_cpp, 8},
+    {"_mixFunMap_solve_henderson_cached_cpp", (DL_FUNC) &_mixFunMap_solve_henderson_cached_cpp, 13},
+    {"_mixFunMap_solve_curve_blocks_cpp", (DL_FUNC) &_mixFunMap_solve_curve_blocks_cpp, 17},
     {NULL, NULL, 0}
 };
 

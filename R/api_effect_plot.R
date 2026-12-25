@@ -22,7 +22,8 @@ fit_mixfunmap <- function(pheno,
                           engine = c("auto", "henderson", "dense", "cpp_dense", "R_dense"),
                           geno = NULL,
                           fix_tau3 = FALSE,
-                          ...) {
+                          ..., optimization = c("auto", "legacy"), residual = NULL) {
+  optimization <- match.arg(optimization)
   engine <- match.arg(engine)
   if (missing(K) || is.null(K)) stop("K is required.", call. = FALSE)
   aligned <- align_mixfunmap_inputs(
@@ -45,6 +46,36 @@ fit_mixfunmap <- function(pheno,
   dots$solver <- NULL
   dots$reml_engine <- NULL
   dots$fix_tau3 <- NULL
+  if (!is.null(dots$kinship_cov)) {
+    structure_name <- genetic_structure(dots$kinship_cov)
+    dots$kinship_cov <- NULL
+    if (!is.null(dots$random_cov))
+      stop("Specify either kinship_cov or random_cov, not both.", call. = FALSE)
+    if (structure_name == "unstructured")
+      dots$random_cov <- full_genetic_spec(mean_fun$npar)
+  }
+  selection <- NULL
+  if (!is.null(residual)) {
+    if (!is.null(dots$resid_cov)) stop("Use only one of residual and resid_cov.", call. = FALSE)
+    if (inherits(residual, "mixfunmap_residual_auto")) {
+      if ((isTRUE(fix_tau3) && mean_fun$npar >= 3L) ||
+          !identical(dots$random_cov$kind %||% "diagonal", "diagonal") ||
+          !is.null(dots$fixed_effect_mask)) {
+        stop("Automatic screening requires the full mean design and free diagonal genetic variances.",
+             call. = FALSE)
+      }
+      selection <- screen_aligned_residuals(
+        aligned, mean_fun, residual, dots$include_intercept %||% TRUE,
+        dots$tau2_lower %||% 1e-6, dots$tau2_upper %||% 50
+      )
+      residual <- selection$best_residual
+    }
+    residual <- as_residual_module(residual)
+    if (isTRUE(residual$fixed_one)) stop("Fixed phi = 1 is a joint-model option.", call. = FALSE)
+    if (residual$kind != "sad1") {
+      dots$resid_cov <- residual_fit_start(prepare_residual(residual, index, pheno), residual, index)
+    }
+  }
   fit_args <- c(
     list(
       pheno = pheno,
@@ -54,11 +85,20 @@ fit_mixfunmap <- function(pheno,
       mean = mean_fun,
       solver = solver,
       reml_engine = reml_engine,
-      fix_tau3 = fix_tau3
+      fix_tau3 = fix_tau3,
+      optimization = optimization
     ),
     dots
   )
   fit <- do.call(qkfunmap_null, fit_args)
+  fit$residual_selection <- selection
+  if (is_extended_residual(fit$resid_cov)) {
+    fit$residual_parameters <- residual_decode(fit$resid_cov, fit$resid_par)
+  } else if (identical(fit$resid_cov$kind %||% "sad1", "sad1")) {
+    fit$residual_parameters <- c(innovation_variance = unname(fit$gamma[1L]^2),
+                                 phi = unname(fit$phi[1L]))
+  }
+  fit$residual_name <- fit$resid_cov$name %||% fit$resid_cov$kind %||% "sad1"
   fit$engine <- engine
   fit$mean <- mean_fun
   fit$geno <- geno
@@ -79,7 +119,9 @@ scan_mixfunmap <- function(fit,
                            genetic_model = c("binary", "additive"),
                            gxe_statistics = "wald",
                            primary_gxe = "wald",
-                           ...) {
+                           ..., optimization = NULL) {
+  optimization <- optimization %||% fit$optimization %||% "auto"
+  optimization <- match.arg(optimization, c("auto", "legacy"))
   test_was_missing <- missing(test)
   genetic_model <- match.arg(genetic_model)
   if (inherits(fit, "mixfunmap_joint_fit") && isTRUE(test_was_missing)) {
@@ -106,6 +148,7 @@ scan_mixfunmap <- function(fit,
       primary_gxe = primary_gxe,
       genotype_levels = genotype_levels,
       genetic_model = genetic_model,
+      optimization = optimization,
       ...
     )
     scan$sample_ids <- fit$sample_ids
@@ -122,6 +165,7 @@ scan_mixfunmap <- function(fit,
     test = test,
     snp_effect_parameters = snp_effect_parameters,
     snp_contrast = snp_contrast,
+    optimization = optimization,
     ...
   )
   scan$sample_ids <- fit$sample_ids

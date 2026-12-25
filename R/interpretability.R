@@ -99,23 +99,6 @@ align_interpretability_genotypes <- function(x, marker_ids, sample_ids,
   x
 }
 
-interpretability_var_init <- function(fit) {
-  resid_kind <- fit$resid_cov$kind %||% "sad1"
-  if (identical(resid_kind, "sad1_sum")) {
-    out <- list(
-      phi = fit$phi[1L], gamma = fit$gamma[1L],
-      phi1 = fit$phi[1L], gamma1 = fit$gamma[1L],
-      phi2 = fit$phi[2L], gamma2 = fit$gamma[2L],
-      tau2 = fit$tau2
-    )
-  } else {
-    out <- list(phi = fit$phi, gamma = fit$gamma, tau2 = fit$tau2)
-  }
-  if (!is.null(fit$resid_rho)) out$resid_rho <- fit$resid_rho
-  if (!is.null(fit$random_rho)) out$random_rho <- fit$random_rho
-  out
-}
-
 refit_interpretability_marker <- function(fit, genotype, effect_parameters,
                                            max_outer_snp, tol_theta,
                                            damp_alpha, verbose) {
@@ -142,8 +125,9 @@ refit_interpretability_marker <- function(fit, genotype, effect_parameters,
     max_outer = max_outer_snp,
     tol_theta = tol_theta,
     fix_var = TRUE,
-    var_init = interpretability_var_init(fit),
+    var_init = marker_var_init(fit),
     theta_init = fit$theta,
+    optimization = fit$optimization %||% "auto",
     verbose = verbose,
     damp_alpha = damp_alpha,
     fix_tau3 = fit$fix_tau3 %||% FALSE,
@@ -151,6 +135,8 @@ refit_interpretability_marker <- function(fit, genotype, effect_parameters,
     mean_fun = mean_fun,
     resid_cov = fit$resid_cov %||% NULL,
     random_cov = fit$random_cov %||% NULL,
+    tau2_lower = fit$tau2_lower %||% 1e-6,
+    tau2_upper = fit$tau2_upper %||% 50,
     fixed_effect_mask = fixed_effect_mask
   )
   if (!isTRUE(fit_alt$usable)) {
@@ -248,6 +234,7 @@ estimate_genotype_curves <- function(
   background <- match.arg(background)
   scan <- resolve_interpretability_scan(scan)
   fit <- scan$fit_null
+  fit$optimization <- scan$optimization %||% fit$optimization
   mean_fun <- validate_mean_fun(fit$mean %||% mean_logistic())
   marker_ids <- resolve_interpretability_markers(scan, snp)
 
@@ -410,10 +397,6 @@ estimate_genotype_curves <- function(
       theta_level <- sweep(
         background_theta, 2L, level * beta, FUN = "+"
       )
-      # Parameter constraints belong to the fitted model domain. Prediction
-      # points must not change the fitted parameters (for example, requesting
-      # one time point must give the same value as extracting that time point
-      # from a full-grid prediction).
       theta_level <- mean_fun$clip(theta_level, fit$t)
       fitted <- predict_curve_matrix(theta_level, index, mean_fun = mean_fun)
       if (any(!is.finite(fitted))) {

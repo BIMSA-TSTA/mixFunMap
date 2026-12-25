@@ -1,256 +1,131 @@
 # mixFunMap
 
-`mixFunMap` implements the mixed functional mapping workflow described in the
-companion manuscript. Version 0.1.0 is the manuscript-aligned research release.
-
-The package models a dynamic phenotype as a prespecified mean trajectory with
-Q+K mixed-model correction, estimates the SNP-free model once, and reuses its
-variance components during marker scanning.
-
-## Key features
-
-- Logistic, standard Gompertz, Legendre polynomial (LOP), and user-defined
-  mean trajectories with analytic Jacobians.
-- Q+K correction for population structure and kinship, with P3D reuse of
-  null-model variance components during genome-wide scanning.
-- Full-parameter, selected-parameter, and general linear Wald tests for marker
-  effects on trajectory parameters.
-- A joint two-environment logistic model with a three-degree-of-freedom
-  genotype-by-environment Wald test.
-- Genotype-specific curve reconstruction, dynamic genetic standard deviations,
-  diagnostic plots, and manuscript comparator methods.
+`mixFunMap` is an R package for mapping genetic effects on longitudinal traits while accounting for population structure and kinship.
 
 ## Installation
 
-Install the manuscript-aligned release directly from GitHub:
+Source installation requires a C++17 compiler. On Windows, install the Rtools release that matches your R version.
+
+**Install from GitHub** in a fresh R session.
 
 ```r
-if (!requireNamespace("remotes", quietly = TRUE)) {
-  install.packages("remotes")
-}
-remotes::install_github("BIMSA-TSTA/mixFunMap", ref = "v0.1.0")
+if (!requireNamespace("remotes", quietly = TRUE)) install.packages("remotes")
+remotes::install_github("BIMSA-TSTA/mixFunMap", upgrade = "never")
+```
 
+**Install from a local checkout** by starting R at the root of this repository, where `DESCRIPTION` and `NAMESPACE` are located.
+
+```r
+deps <- c("Rcpp", "RcppArmadillo", "RcppEigen", "Matrix", "ggplot2", "rlang", "vctrs")
+missing <- setdiff(deps, rownames(installed.packages()))
+if (length(missing)) install.packages(missing)
+install.packages(normalizePath("."), repos = NULL, type = "source", INSTALL_opts = "--clean")
+```
+
+The [manuscript scripts and data](https://github.com/BIMSA-TSTA/mixFunMap_Real-data-analysis) are in a separate repository. The examples below are self-contained.
+
+## Usage
+
+### Example data
+
+Use the same sample IDs across matrices. Phenotypes and genotypes have samples in columns. The rows of `pheno` follow `time`, and the rows of `geno` represent markers. The optional covariate matrix `Q` has samples in rows. The kinship matrix `K` has samples on both axes.
+
+```r
 library(mixFunMap)
-packageVersion("mixFunMap")
+set.seed(42)
+
+ids <- paste0("S", 1:40)
+time <- 1:10
+geno <- matrix(rbinom(100 * 40, 2, 0.35), nrow = 100,
+               dimnames = list(paste0("M", 1:100), ids))
+Q <- matrix(rep(0:1, each = 20), ncol = 1, dimnames = list(ids, "group"))
+K <- kinship_vanraden(geno)
+
+amplitude <- 1 + 0.12 * geno[1, ] + rnorm(40, sd = 0.05)
+pheno <- outer(plogis(0.8 * (time - 5)), amplitude) + rnorm(400, sd = 0.04)
+colnames(pheno) <- ids
 ```
 
-Installation from source requires a C++17 compiler. On Windows, install the
-Rtools version matching your R installation. Package imports are installed by
-`remotes`; `GMMAT` is optional and is needed only for the minP comparator.
-
-## Data layout
-
-- `pheno`: time/index points by samples.
-- `geno`: markers by samples.
-- `Q`: samples by population-structure covariates.
-- `K`: samples by samples kinship matrix.
-- `index`: one numeric value per phenotype row.
-
-Named samples are aligned and audited by `prepare_mixfunmap_inputs()` or by the
-high-level fitting functions.
+### Single environment
 
 ```r
-library(mixFunMap)
-
-inputs <- prepare_mixfunmap_inputs(
-  pheno = pheno,
-  geno = geno,
-  Q = Q,
-  K = K,
-  index = time
-)
-```
-
-## Mean trajectories
-
-The default logistic mean is
-
-```text
-A / (1 + exp(-K * (t - T0)))
-```
-
-The standard Gompertz mean is
-
-```text
-A * exp(-exp(-K * (t - T0)))
-```
-
-and satisfies `mu(T0) = A/e` with maximum slope `A*K/e`. Both models use the
-parameter names `A`, `K`, and `T0`.
-
-```r
-logistic <- mean_logistic()
-gompertz <- mean_gompertz()
-lop4 <- mean_lop(degree = 4)
-lop_bic <- mean_lop(degree = "auto", criterion = "BIC")
-```
-
-Sigmoid families are selected explicitly. Automatic logistic-versus-Gompertz
-selection is intentionally not part of the manuscript-aligned API.
-
-## Single environment analysis
-
-```r
-fit <- fit_mixfunmap(
-  pheno = pheno,
-  index = time,
-  Q = Q,
-  K = K,
-  geno = geno,
-  mean = mean_logistic()
-)
-
+fit <- fit_mixfunmap(pheno, time, Q = Q, K = K, geno = geno, mean = mean_logistic())
 scan <- scan_mixfunmap(fit, test = "wald")
-curves <- estimate_genotype_curves(
-  scan,
-  geno = geno,
-  snp = "top",
-  background = "refit"
-)
-genetic_sd <- estimate_genetic_sd(curves, method = "conditional")
+head(scan$beta)
 
 plot_fit(fit)
 plot_qq(scan)
 plot_manhattan(scan)
+
+curves <- estimate_genotype_curves(scan, geno = geno, snp = "top")
+genetic_sd <- estimate_genetic_sd(curves, method = "conditional")
 ```
 
-The fitted object contains the selected mean module, aligned sample metadata,
-estimated trajectory parameters, and null-model variance components. The scan
-object stores one row per marker in `scan$beta`, including parameter-effect
-estimates, test statistics, p-values, convergence indicators, and adjusted
-p-values where applicable.
-
-Selected curve parameters or general linear hypotheses can be tested with
-`snp_effect_parameters` and `snp_contrast`:
+To test selected parameters or a linear contrast, reuse the fitted model.
 
 ```r
-scan_AK <- scan_mixfunmap(
-  fit,
-  test = "wald",
-  snp_effect_parameters = c("A", "K")
-)
-
-contrast <- matrix(c(1, -1), nrow = 1,
-                   dimnames = list("A_minus_K", c("A", "K")))
-scan_contrast <- scan_mixfunmap(
-  fit,
-  test = "wald",
-  snp_effect_parameters = c("A", "K"),
-  snp_contrast = contrast
-)
+scan_AK <- scan_mixfunmap(fit, snp_effect_parameters = c("A", "K"))
+contrast <- matrix(c(1, -1), nrow = 1, dimnames = list("A_minus_K", c("A", "K")))
+scan_contrast <- scan_mixfunmap(fit, snp_effect_parameters = c("A", "K"),
+                               snp_contrast = contrast)
 ```
 
-`test = "p3d_lrt"` and `qkfunmap_scan()` remain available for the manuscript
-simulation/reproduction workflow. Wald scanning is the primary public path.
+### Mean and residual models
 
-## User defined mean and Jacobian
-
-Use `mean_custom()` when the required trajectory is not one of the built-in
-families. The mean and Jacobian must use the same parameter order declared in
-`par_names`.
+Use `mean_gompertz()`, `mean_lop(degree = 4)` or a custom mean in place of `mean_logistic()`.
 
 ```r
-quadratic_mean <- mean_custom(
-  mu = function(theta, index) {
-    theta[1] + theta[2] * index + theta[3] * index^2
-  },
-  jac = function(theta, index) {
-    cbind(B0 = 1, B1 = index, B2 = index^2)
-  },
-  init = c(B0 = 0, B1 = 0, B2 = 0),
-  par_names = c("B0", "B1", "B2"),
-  name = "quadratic"
+quadratic <- mean_custom(
+  mu = function(theta, index) theta[1] + theta[2] * index + theta[3] * index^2,
+  jac = function(theta, index) cbind(1, index, index^2),
+  init = c(0, 0, 0), par_names = c("B0", "B1", "B2")
 )
-
-fit_custom <- fit_mixfunmap(
-  pheno = pheno,
-  index = time,
-  Q = Q,
-  K = K,
-  mean = quadratic_mean
-)
-scan_custom <- scan_mixfunmap(fit_custom, geno = geno, test = "wald")
+fit_custom <- fit_mixfunmap(pheno, time, Q = Q, K = K, mean = quadratic)
+scan_custom <- scan_mixfunmap(fit_custom, geno = geno)
 ```
 
-`init` may instead be `function(pheno, index)`. An optional
-`clip(theta_mat, index)` function may enforce model-specific constraints and
-must return a matrix with unchanged dimensions. Custom mean closures used in a
-multicore scan must be serializable. The current joint two-environment model is
-restricted to the built-in logistic mean.
-
-## Joint two environment GxE analysis
-
-The joint model fits separate logistic parameters for both environments and
-tests the three-parameter hypothesis
-`beta_env2 - beta_env1 = 0` for `A`, `K`, and `T0`.
+To select the mean and residual models automatically, use the following call.
 
 ```r
-fit_joint <- fit_mixfunmap_joint(
-  pheno_env1 = pheno_control,
-  pheno_env2 = pheno_stress,
-  index = time,
-  Q = Q,
-  K = K,
-  geno = geno / 2,
-  mean = mean_logistic(),
-  cov_model = "correlated",
-  kinship_cov = "diagonal",
-  phi_mode = "fixed_one"
+fit_auto <- fit_mixfunmap(
+  pheno, time, Q = Q, K = K,
+  mean = mean_auto(c("logistic", "gompertz"), criterion = "BIC"),
+  residual = residual_auto(c("iid", "ar1", "sad1"), criterion = "BIC")
 )
-
-scan_joint <- scan_mixfunmap(
-  fit_joint,
-  geno = geno / 2,
-  test = "parameter_gxe",
-  genetic_model = "additive",
-  genotype_levels = c(0, 1),
-  gxe_statistics = "wald",
-  primary_gxe = "wald"
-)
-
-plot_joint_fit(fit_joint)
+fit_auto$mean$model_selection
+fit_auto$residual_selection
 ```
 
-`cov_model = "correlated"` estimates a cross-environment residual correlation;
-`"independent"` fixes it to zero. Parameter-level kinship random effects follow
-the diagonal covariance used in the manuscript.
+### Two environments
 
-## Manuscript comparators
-
-The package retains the comparator implementations used by the analysis
-scripts:
+Use paired phenotype matrices with matching samples and observation times.
 
 ```r
-ordinary_fit <- fit_ordinary_funmap(pheno, time)
-ordinary_scan <- scan_ordinary_funmap(
-  pheno, geno, time, null_fit = ordinary_fit
+pheno2 <- outer(plogis(0.7 * (time - 6)), amplitude) + rnorm(400, sd = 0.04)
+colnames(pheno2) <- ids
+
+joint <- fit_mixfunmap_joint(
+  pheno_env1 = pheno, pheno_env2 = pheno2, index = time,
+  Q = Q, K = K, mean = mean_logistic(), cov_model = "correlated"
 )
-minp_scan <- scan_minp_gmmat(pheno, geno, time, Q = Q, K = K)
+gxe <- scan_mixfunmap(joint, geno = geno / 2, test = "parameter_gxe",
+                      genetic_model = "additive", genotype_levels = c(0, 1))
+head(gxe$beta)
+plot_joint_fit(joint)
 ```
 
-The exact optional arguments and returned diagnostics are documented in the
-function help pages.
+### Other scans
 
-## Manuscript reproduction
-
-Analysis-ready inputs, frozen results, and the scripts used for the simulation
-study and four real-data applications are available in the
-[mixFunMap Real-data-analysis repository](https://github.com/BIMSA-TSTA/mixFunMap_Real-data-analysis).
-Running a script in its default mode redraws the corresponding main-text and
-supplementary figures from the frozen results. Its optional `full` mode reruns
-model fitting and genome-wide scans from the supplied inputs. The repository
-README and script headers document the required packages, commands, model
-settings, quality-control steps, and data provenance.
-
-For help with the main workflow, start with:
+Install `GMMAT` to run `scan_minp_gmmat()`.
 
 ```r
-help(package = "mixFunMap")
-?fit_mixfunmap
-?scan_mixfunmap
-?mean_custom
+null <- fit_ordinary_funmap(pheno, time)
+fm <- scan_ordinary_funmap(pheno, geno, time, null_fit = null)
+minp <- scan_minp_gmmat(pheno, geno, time, Q = Q, K = K)
 ```
+
+For function documentation, run `help(package = "mixFunMap")`.
 
 ## License
 
-`mixFunMap` is distributed under the MIT License. See `LICENSE` for details.
+[MIT](LICENSE)

@@ -139,22 +139,26 @@ compute_joint_gxe_wald <- function(b_hat, Vbeta, contrast,
   empty
 }
 
-refresh_joint_p3d_fit <- function(fit_obj, fit, Xfix) {
+refresh_joint_p3d_fit <- function(fit_obj, fit, Xfix, cache = NULL) {
   mask <- validate_fixed_effect_mask(
     fit_obj$fixed_effect_mask %||% NULL, Xfix, fit$mean
   )
-  lin <- build_linearized_mats(
-    fit$pheno_joint, fit$t_joint, fit_obj$theta, Xfix,
-    mean_fun = fit$mean, fixed_effect_mask = mask
-  )
-  sol <- solve_lmm(
-    lin$ytil, lin$Xstar, lin$Zstar, fit$K,
-    fit$phi, fit$gamma, fit$tau2, nrow(fit$pheno_joint),
-    solver = "henderson", fallback = FALSE, resid_cov = fit$resid_cov,
-    resid_rho = fit$resid_rho %||% NULL,
-    random_cov = fit$random_cov %||% NULL,
-    random_rho = fit$random_rho %||% NULL
-  )
+  sol <- direct_joint_refresh(fit_obj, fit, Xfix, mask, cache)
+  if (is.null(sol)) {
+    lin <- build_linearized_mats(
+      fit$pheno_joint, fit$t_joint, fit_obj$theta, Xfix,
+      mean_fun = fit$mean, fixed_effect_mask = mask
+    )
+    sol <- solve_lmm(
+      lin$ytil, lin$Xstar, lin$Zstar, fit$K,
+      fit$phi, fit$gamma, fit$tau2, nrow(fit$pheno_joint),
+      solver = "henderson", fallback = FALSE, resid_cov = fit$resid_cov,
+      resid_rho = fit$resid_par %||% fit$resid_rho,
+      random_cov = fit$random_cov %||% NULL,
+      random_rho = fit$random_rho %||% NULL,
+      cache = cache, fixed_variance = TRUE
+    )
+  }
   if (!isTRUE(sol$ok) || !is.finite(sol$ml_nll %||% NA_real_)) {
     fit_obj$refresh_ok <- FALSE
     fit_obj$refresh_reason <- sol$error_message %||% "final Henderson refresh failed"
@@ -221,7 +225,8 @@ joint_gxe_lambda <- function(statistic, valid) {
 joint_gxe_separate_fit_start <- function(fit, Xfix, max_outer = 30L,
                                          tol_parameter = 1e-4,
                                          tol_ml = 1e-7,
-                                         tol_curve = tol_parameter) {
+                                         tol_curve = tol_parameter,
+                                         optimization = "auto") {
   fits <- vector("list", 2L)
   for (environment in seq_len(2L)) {
     base <- fit$separate_fits[[environment]]
@@ -241,10 +246,8 @@ joint_gxe_separate_fit_start <- function(fit, Xfix, max_outer = 30L,
         theta_quantile = 0.99,
         theta_max_multiplier = 10,
         tol_curve = tol_curve,
-        theta_init = base$theta,
-        var_init = list(
-          phi = base$phi[1], gamma = base$gamma[1], tau2 = base$tau2
-        ),
+        theta_init = base$theta, optimization = optimization,
+        var_init = marker_var_init(base),
         fix_var = TRUE,
         verbose = FALSE,
         damp_alpha = base$damp_alpha %||% fit$damp_alpha %||% 0.2,
@@ -263,6 +266,24 @@ joint_gxe_separate_fit_start <- function(fit, Xfix, max_outer = 30L,
   cbind(fits[[1L]]$theta, fits[[2L]]$theta)
 }
 
+joint_serial_first_steps <- function(indices, geno, fit, run_one) {
+  ctx <- fast_first_step_context(fit, fit$K, fit$include_intercept,
+                                 n_markers = length(indices))
+  if (is.null(ctx)) return(lapply(indices, run_one))
+  results <- vector("list", length(indices))
+  for (start in seq.int(1L, length(indices), by = 64L)) {
+    ii <- start:min(start + 63L, length(indices))
+    rows <- indices[ii]
+    steps <- fast_first_steps(
+      fit, geno[rows, , drop = FALSE], fit$K, fit$include_intercept, ctx
+    )
+    results[ii] <- lapply(seq_along(rows), function(j) {
+      run_one(rows[j], if (is.null(steps)) NULL else steps[[j]])
+    })
+  }
+  results
+}
+
 scan_joint_gxe <- function(fit,
                            geno,
                            gxe_statistics = "wald",
@@ -278,7 +299,9 @@ scan_joint_gxe <- function(fit,
                            eigen_tolerance = 1e-10,
                            retry_failed_alt = TRUE,
                            return_curves = FALSE,
-                           verbose = FALSE) {
+                           verbose = FALSE,
+                           optimization = fit$optimization %||% "auto") {
+  optimization <- match.arg(optimization, c("auto", "legacy"))
   if (!inherits(fit, "mixfunmap_joint_fit")) {
     stop("parameter_gxe requires fit_mixfunmap_joint().", call. = FALSE)
   }
@@ -302,6 +325,11 @@ scan_joint_gxe <- function(fit,
   marker_names <- rownames(geno) %||% paste0("SNP", seq_len(nrow(geno)))
   variance_boundary <- joint_variance_boundary(fit)
   var_init <- joint_p3d_var_init(fit)
+  cache <- new_scan_cache(optimization, "henderson", fit$K)
+  contrast_template <- if (optimization == "auto") tryCatch({
+    X0 <- make_Xfix(rep(0, ncol(geno)), fit$Q, ncol(geno), fit$include_intercept)
+    make_joint_gxe_contrast(X0, fit$mean)
+  }, error = function(e) NULL) else NULL
   beta_names <- paste0("beta", fit$mean$par_names)
   numeric_names <- c(
     beta_names, "delta_A", "delta_K", "delta_T0",
@@ -312,7 +340,7 @@ scan_joint_gxe <- function(fit,
     "wald_bonferroni_p", "wald_bh_q"
   )
 
-  scan_one <- function(i) {
+  scan_one <- function(i, first_step = NULL, dosage = NULL) {
     helper_names <- c(
       "%||%", "joint_genotype_failure", "make_Xfix",
       "is_snp_fixed_effect_estimable", "make_joint_gxe_contrast",
@@ -329,7 +357,7 @@ scan_joint_gxe <- function(fit,
       ),
       envir = base::environment()
     )
-    snp <- as.numeric(geno[i, ])
+    snp <- as.numeric(if (is.null(dosage)) geno[i, ] else dosage)
     empty <- stats::setNames(rep(NA_real_, length(numeric_names)), numeric_names)
     empty[c("wald_valid", "alt_converged", "variance_boundary",
             "curve_boundary", "valid")] <- 0
@@ -367,7 +395,7 @@ scan_joint_gxe <- function(fit,
         "not_estimable", "SNP is collinear with nuisance covariates"
       ))
     }
-    contrast <- tryCatch(
+    contrast <- contrast_template %||% tryCatch(
       make_joint_gxe_contrast(Xfix, fit$mean),
       error = function(e) e
     )
@@ -377,7 +405,7 @@ scan_joint_gxe <- function(fit,
       return(fail_scan("contrast_failed", reason))
     }
 
-    fit_alt <- function(theta_start) tryCatch(
+    fit_alt_once <- function(theta_start, initial, mode) tryCatch(
       fit_curve_param_LMM(
         pheno = fit$pheno_joint,
         t = fit$t_joint,
@@ -391,7 +419,8 @@ scan_joint_gxe <- function(fit,
         theta_quantile = 0.99,
         theta_max_multiplier = 10,
         tol_curve = tol_curve,
-        theta_init = theta_start,
+        theta_init = theta_start, optimization = mode, cache = cache,
+        first_step = initial, scan_only = TRUE,
         var_init = var_init,
         fix_var = TRUE,
         verbose = FALSE,
@@ -408,22 +437,30 @@ scan_joint_gxe <- function(fit,
         usable = FALSE, converged = FALSE, fail_reason = conditionMessage(e)
       )
     )
-    alt <- fit_alt(fit$theta)
+    fit_alt <- function(theta_start, initial = NULL) {
+      res <- fit_alt_once(theta_start, initial, optimization)
+      if (is.null(initial) && identical(res$fail_reason, "ambiguous joint stopping criterion"))
+        res <- fit_alt_once(theta_start, NULL, "legacy")
+      res
+    }
+    alt <- fit_alt(fit$theta, first_step)
     alt_start_used <- "joint_null"
     alt_ready <- function(candidate) {
       isTRUE(candidate$usable) && isTRUE(candidate$converged) &&
         all(is.finite(candidate$b_hat %||% NA_real_))
     }
-    if (isTRUE(alt_ready(alt))) alt <- refresh_joint_p3d_fit(alt, fit, Xfix)
+    if (isTRUE(alt_ready(alt))) alt <- refresh_joint_p3d_fit(alt, fit, Xfix, cache$refresh)
     needs_retry <- !isTRUE(alt_ready(alt)) || !isTRUE(alt$refresh_ok) ||
       any(!is.finite(alt$b_hat %||% NA_real_)) ||
       !is.finite(alt$ml_nll %||% NA_real_) ||
       joint_gxe_parameter_boundary(
-        alt$b_hat %||% numeric(), Xfix, fit$mean, fit$index
+        alt$b_hat %||% numeric(), Xfix, fit$mean, fit$index,
+        tolerance = if (is.null(first_step)) 1e-6 else 1e-5
       )
+    if (!is.null(first_step) && isTRUE(needs_retry)) return(NULL)
     if (isTRUE(retry_failed_alt) && isTRUE(needs_retry)) {
       theta_separate <- joint_gxe_separate_fit_start(
-        fit, Xfix,
+        fit, Xfix, optimization = optimization,
         max_outer = max(10L, min(as.integer(max_outer_snp), 30L)),
         tol_parameter = max(tol_parameter, 1e-4),
         tol_ml = tol_ml,
@@ -432,7 +469,7 @@ scan_joint_gxe <- function(fit,
       if (!is.null(theta_separate)) {
         alt_separate <- fit_alt(theta_separate)
         if (isTRUE(alt_ready(alt_separate))) {
-          alt_separate <- refresh_joint_p3d_fit(alt_separate, fit, Xfix)
+          alt_separate <- refresh_joint_p3d_fit(alt_separate, fit, Xfix, cache$refresh)
         }
         separate_ready <- isTRUE(alt_ready(alt_separate)) &&
           isTRUE(alt_separate$refresh_ok) &&
@@ -481,6 +518,9 @@ scan_joint_gxe <- function(fit,
       wald <- compute_joint_gxe_wald(
         alt$b_hat, alt$Vbeta, contrast, eigen_tolerance
       )
+      if (!is.null(first_step) &&
+          (!isTRUE(wald$ok) || !is.finite(wald$condition) ||
+           wald$condition * eigen_tolerance >= 0.5)) return(NULL)
       result$values[c("wald_cov_rank", "wald_cov_condition")] <-
         c(wald$rank, wald$condition)
       if (isTRUE(wald$ok)) {
@@ -514,11 +554,16 @@ scan_joint_gxe <- function(fit,
     result
   }
 
-  run_one <- function(i) {
+  marker_count <- nrow(geno)
+  run_one <- function(i, first_step = NULL, dosage = NULL) {
     if (isTRUE(verbose)) {
-      message("Scanning ", marker_names[i], " (", i, "/", nrow(geno), ")")
+      message("Scanning ", marker_names[i], " (", i, "/", marker_count, ")")
     }
-    tryCatch(scan_one(i), error = function(e) {
+    if (!is.null(first_step)) {
+      candidate <- tryCatch(scan_one(i, first_step, dosage), error = function(e) NULL)
+      if (!is.null(candidate)) return(candidate)
+    }
+    tryCatch(scan_one(i, dosage = dosage), error = function(e) {
       empty <- stats::setNames(rep(NA_real_, length(numeric_names)), numeric_names)
       empty[c("wald_valid", "alt_converged", "variance_boundary",
               "curve_boundary", "valid")] <- 0
@@ -536,7 +581,7 @@ scan_joint_gxe <- function(fit,
     "geno", "genotype_levels", "genetic_model", "variance_boundary", "fit", "var_init",
     "max_outer_snp", "tol_parameter", "tol_ml", "tol_curve", "eigen_tolerance",
     "verbose", "retry_failed_alt", "return_curves", "marker_names", "numeric_names",
-    "beta_names", "requested"
+    "beta_names", "requested", "optimization", "cache", "contrast_template", "marker_count"
   )
   for (name in worker_bindings) {
     assign(name, get(name, envir = environment()), envir = scan_environment)
@@ -546,10 +591,13 @@ scan_joint_gxe <- function(fit,
   environment(run_one) <- scan_environment
 
   started <- proc.time()[["elapsed"]]
-  marker_index <- seq_len(nrow(geno))
+  groups <- marker_groups(geno, optimization == "auto")
+  marker_index <- groups$keep
+  share <- optimization == "auto" && !isTRUE(variance_boundary) &&
+    length(marker_index) >= 8L && isTRUE(max_outer_snp >= 2L)
   scan_cluster <- cluster
   if (is.null(scan_cluster) && cores > 1L) {
-    scan_cluster <- parallel::makePSOCKcluster(min(cores, nrow(geno)))
+    scan_cluster <- parallel::makePSOCKcluster(min(cores, length(marker_index)))
     on.exit(parallel::stopCluster(scan_cluster), add = TRUE)
   }
   results <- if (!is.null(scan_cluster)) {
@@ -578,14 +626,24 @@ scan_joint_gxe <- function(fit,
         suppressPackageStartupMessages(
           library(mixFunMap, lib.loc = worker_library_path)
         )
+        if (!identical(normalizePath(getNamespaceInfo(asNamespace("mixFunMap"), "path")),
+                       normalizePath(worker_package_path))) {
+          stop("The worker has a different mixFunMap installation loaded. Use fresh workers.")
+        }
       }
       NULL
     })
-    parallel::parLapply(scan_cluster, marker_index, run_one)
+    if (optimization == "auto" && length(marker_index)) {
+      pooled_marker_scan(scan_cluster, marker_index, geno, run_one, fit, fit$K,
+                         fit$include_intercept, share)
+    } else parallel::parLapply(scan_cluster, marker_index, run_one)
+  } else if (share) {
+    joint_serial_first_steps(marker_index, geno, fit, run_one)
   } else {
     lapply(marker_index, run_one)
   }
 
+  results <- results[groups$restore]
   beta <- do.call(rbind, lapply(results, `[[`, "values"))
   rownames(beta) <- marker_names
   valid_wald <- beta[, "wald_valid"] == 1 & is.finite(beta[, "wald_pval"])
@@ -629,6 +687,7 @@ scan_joint_gxe <- function(fit,
   }
   out <- list(
     fit_null = fit,
+    optimization = optimization,
     beta = beta,
     status = status,
     curve_effects = curve_effects,

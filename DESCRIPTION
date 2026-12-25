@@ -1,21 +1,16 @@
 Package: mixFunMap
 Type: Package
 Title: Mixed Functional Mapping for Dynamic Traits
-Version: 0.1.0
+Version: 0.1.0.9005.5
 Authors@R:
     person("mixFunMap", "Developers", role = c("aut", "cre"),
            email = "maintainer@example.com")
 Author: mixFunMap Developers
 Maintainer: mixFunMap Developers <maintainer@example.com>
-Description: Implements Q+K mixed functional mapping for dynamic traits using
-    prespecified logistic, standard Gompertz, Legendre polynomial, or
-    user-defined mean trajectories. The package fits nonlinear mixed models,
-    reuses null-model variance components for marker scans, supports selected
-    parameter subspaces and linear Wald contrasts, and provides a joint
-    two-environment logistic model with a three-degree-of-freedom parameter
-    genotype-by-environment Wald test. Utilities for input alignment,
-    manuscript comparator analyses, genotype-curve reconstruction, dynamic
-    genetic standard deviations, and diagnostic plotting are included.
+Description: Fits mixed functional mapping models for longitudinal traits
+    with population structure and kinship adjustment. Supports model selection,
+    marker scans, genotype-specific trajectories and genotype-by-environment
+    tests across two environments.
 License: MIT + file LICENSE
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
@@ -26,11 +21,15 @@ Imports:
     parallel,
     Rcpp,
     rlang,
+    utils,
+    vctrs,
     stats
 LinkingTo:
     Rcpp,
-    RcppArmadillo
+    RcppArmadillo,
+    RcppEigen
 Suggests:
     GMMAT,
+    pkgload,
     testthat (>= 3.0.0)
 Config/testthat/edition: 3

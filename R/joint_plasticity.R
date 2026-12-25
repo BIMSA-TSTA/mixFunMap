@@ -1,10 +1,15 @@
 joint_p3d_var_init <- function(fit) {
+  if (is_extended_residual(fit$resid_cov)) {
+    out <- list(resid_par = fit$resid_par, tau2 = fit$tau2)
+    if (length(fit$random_rho)) out$random_rho <- fit$random_rho
+    return(out)
+  }
   list(
     phi = as.numeric(fit$phi)[1],
     gamma = rep(as.numeric(fit$gamma), length.out = 2L),
     tau2 = rep(as.numeric(fit$tau2), length.out = 6L),
     resid_rho = as.numeric(fit$resid_rho %||% 0)[1],
-    random_rho = numeric()
+    random_rho = fit$random_rho %||% numeric()
   )
 }
 
@@ -44,13 +49,12 @@ fit_mixfunmap_joint <- function(pheno_env1,
                                 damp_alpha = 0.2,
                                 verbose = TRUE,
                                 tol_curve = tol_theta,
-                                ...) {
+                                ..., optimization = c("auto", "legacy"), residual = NULL) {
+  optimization <- match.arg(optimization)
   engine <- match.arg(engine)
   phi_mode <- match.arg(phi_mode)
   cov_model <- match.arg(cov_model)
-  if (length(kinship_cov) != 1L || !identical(kinship_cov, "diagonal")) {
-    stop("The manuscript model supports only kinship_cov = 'diagonal'.", call. = FALSE)
-  }
+  kinship_cov <- genetic_structure(kinship_cov)
   if (!identical(start, "separate_fits")) {
     stop("The joint model supports only start = 'separate_fits'.", call. = FALSE)
   }
@@ -81,18 +85,35 @@ fit_mixfunmap_joint <- function(pheno_env1,
     stop("Joint GxE fitting requires the built-in mean_logistic().", call. = FALSE)
   }
 
-  phenotype_range <- diff(range(c(pheno_env1, pheno_env2), finite = TRUE))
-  if (!is.finite(phenotype_range) || phenotype_range <= 0) phenotype_range <- 1
-  time_range <- diff(range(index, finite = TRUE))
-  if (!is.finite(time_range) || time_range <= 0) time_range <- 1
-  tau2_upper_env <- c(
-    max(50, 25 * phenotype_range^2),
-    50,
-    max(50, 4 * time_range^2)
-  )
+  tau2_upper_env <- joint_tau_upper(pheno_env1, pheno_env2, index)
+  selection <- NULL
+  if (inherits(residual, "mixfunmap_residual_auto")) {
+    if (kinship_cov == "unstructured")
+      stop("Choose a residual structure before fitting a full genetic covariance.", call. = FALSE)
+    if (phi_mode == "fixed_one") {
+      stop("For automatic selection include 'sad1_fixed_one' in candidates and omit phi_mode.",
+           call. = FALSE)
+    }
+    selection <- screen_joint_residuals(aligned, residual, cov_model, include_intercept)
+    residual <- selection$best_residual
+  }
+  residual <- as_residual_module(residual %||% "sad1")
+  if (isTRUE(residual$fixed_one)) phi_mode <- "fixed_one"
+  if (phi_mode == "fixed_one" && residual$kind != "sad1") {
+    stop("phi_mode = 'fixed_one' applies only to SAD(1).", call. = FALSE)
+  }
 
   solver <- mixfunmap_solver_from_engine(engine)
   dots <- list(...)
+  penalty <- dots[["genetic_logdet_penalty"]] %||% 0
+  dots[["genetic_logdet_penalty"]] <- NULL
+  if (!is.numeric(penalty) || length(penalty) != 1L || !is.finite(penalty) ||
+      penalty < 0 || (penalty > 0 && (kinship_cov != "unstructured" ||
+                                      residual$kind != "sad1"))) {
+    stop("genetic_logdet_penalty must be nonnegative and requires an unstructured joint SAD(1) model when positive.",
+         call. = FALSE)
+  }
+  dots$optimization <- optimization
   dots$theta_init <- NULL
   dots$var_init <- NULL
   dots$fix_var <- NULL
@@ -169,15 +190,24 @@ fit_mixfunmap_joint <- function(pheno_env1,
     environment_order = c("env1", "env2"),
     rho_upper = 0.95
   )
-  random_cov <- list(
+  if (residual$kind != "sad1") {
+    resid_cov <- residual_fit_start(
+      prepare_joint_residual(residual, index, pheno_env1, pheno_env2, cov_model),
+      residual, index
+    )
+    var_init <- list(tau2 = var_init$tau2, resid_par = resid_cov$start)
+  }
+  random_cov <- if (kinship_cov == "unstructured") full_genetic_spec(6L) else list(
     kind = "diagonal",
     pairs = cbind(seq_len(3L), 3L + seq_len(3L)),
     rho_upper = 0.95,
     environment_order = c("env1", "env2")
   )
 
+  if (penalty > 0) random_cov$logdet_penalty <- as.numeric(penalty)
   if (isTRUE(verbose)) {
     message("Refitting the stacked observations with the joint two-environment REML likelihood.")
+    if (penalty > 0) message("Subtracting ", penalty, " * log|Cor(G)| from negative REML.")
   }
   joint_args <- c(list(
     pheno = pheno_joint,
@@ -207,6 +237,15 @@ fit_mixfunmap_joint <- function(pheno_env1,
     tau2_upper = rep(tau2_upper_env, 2L)
   ), dots)
   fit <- do.call(qkfunmap_null, joint_args)
+  fit$residual_selection <- selection
+  fit$residual_name <- if (phi_mode == "fixed_one") "sad1_fixed_one" else residual$name
+  if (is_extended_residual(resid_cov)) {
+    fit$residual_parameters <- residual_decode(resid_cov, fit$resid_par)
+  } else {
+    fit$residual_parameters <- c(variance1 = unname(fit$gamma[1]^2),
+                                 variance2 = unname(fit$gamma[2]^2),
+                                 rho_env = unname(fit$resid_rho %||% 0), phi = unname(fit$phi))
+  }
   fit$engine <- engine
   fit$mean <- joint_mean
   fit$base_mean <- base_mean
@@ -220,6 +259,7 @@ fit_mixfunmap_joint <- function(pheno_env1,
   fit$phi_fixed <- identical(phi_mode, "fixed_one")
   fit$kinship_cov <- kinship_cov
   fit$random_cov <- random_cov
+  if (penalty > 0) fit$genetic_logdet_penalty <- as.numeric(penalty)
   fit$start <- start
   fit$separate_fits <- list(env1 = fit_env1, env2 = fit_env2)
   fit$geno <- geno
@@ -264,6 +304,17 @@ joint_curve_reconstruction <- function(b_hat, Xfix, mean_fun, index) {
 }
 
 joint_variance_boundary <- function(fit, tolerance = 1e-4) {
+  if (length(fit$random_rho) && any(abs(fit$random_rho) >=
+      fit$random_cov$rho_upper * (1 - tolerance))) return(TRUE)
+  if (is_extended_residual(fit$resid_cov)) {
+    spec <- fit$resid_cov
+    x <- fit$resid_par
+    tol <- tolerance * pmax(1e-8, abs(x))
+    return(any(!is.finite(c(x, fit$tau2))) ||
+           any(x - spec$lower <= tol | spec$upper - x <= tol) ||
+           any(fit$tau2 <= fit$tau2_lower * (1 + tolerance)) ||
+           any(fit$tau2 >= fit$tau2_upper * (1 - tolerance)))
+  }
   phi <- fit$phi[1]
   gamma <- fit$gamma
   tau2 <- fit$tau2

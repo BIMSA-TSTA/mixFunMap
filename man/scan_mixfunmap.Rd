@@ -14,7 +14,8 @@ scan_mixfunmap(
   genetic_model = c("binary", "additive"),
   gxe_statistics = "wald",
   primary_gxe = "wald",
-  ...
+  ...,
+  optimization = NULL
 )
 
 qkfunmap_scan(
@@ -33,7 +34,8 @@ qkfunmap_scan(
   fix_tau3 = NULL,
   solver = NULL,
   snp_effect_parameters = NULL,
-  snp_contrast = NULL
+  snp_contrast = NULL,
+  optimization = NULL
 )
 }
 \arguments{
@@ -66,6 +68,10 @@ qkfunmap_scan(
   code.}
   \item{solver}{Mixed-model solver inherited from the fit when omitted.}
   \item{...}{Additional arguments passed to the selected scan implementation.}
+  \item{optimization}{Pass by name. The default \code{NULL} inherits the
+  fitted computation mode or uses \code{"auto"} for an older fit without a
+  recorded mode. Choose \code{"auto"} or \code{"legacy"} to override the
+  scan computation while reusing the same fitted null model.}
 }
 \description{
 Scans markers using variance parameters estimated by the SNP-free Q+K model.
@@ -81,6 +87,42 @@ results contain six environment-specific SNP coefficients, differences for
 validity diagnostics, multiple-testing corrections, and genomic inflation.
 }
 \details{
+Repeated calls on a matching built-in single-environment null can reuse
+kinship factors and, for P3D likelihood ratios, a single null refresh.
+Marker retries restart from the null. Each R process retains at most one
+scan context. Set \code{options(mixFunMap.reuse = FALSE)} to bypass this
+cross-call cache. Use identical marker blocks for bitwise comparisons.
+
+In \code{"auto"} mode, built-in trajectories can share results for identical
+aligned genotype rows. The scan restores the original marker order and
+multiplicity before joint multiple-testing corrections. Use \code{"legacy"}
+for the reference computation.
+
+Single-environment full-parameter Wald scans can batch markers when the
+Henderson solver uses standard SAD(1) residuals, diagonal random effects,
+\code{fix_tau3 = FALSE}, and the original phenotype, index and Q.
+Eligible Legendre scans run in batches in the calling process regardless of
+\code{cores}. Logistic and Gompertz scans can share
+the first linearization. Later iterations are specific to each marker.
+Joint logistic scans with at least eight distinct genotype rows
+and two or more allowed iterations can also share the first solve at the
+joint null. The joint stopping tests and the final likelihood refresh
+are applied to each marker. Individual solves are used for retries.
+Other tests, custom means and unstable cases retain individual solves.
+
+For a small marker set, a shared solve can compute just the required
+columns. For many markers it can use a common projection. The estimated
+first-step workspace budget of 512 MiB excludes other data and workers.
+With PSOCK workers, the coordinator prepares shared steps and distributes
+marker packets dynamically, preserving the original result order.
+Larger fixed-variance systems with a diagonal prior can eliminate random
+effects first. Ill-conditioned systems revert to the previous ordering.
+
+For single-environment scans, \code{converged} records whether the marker
+test was usable. The separate \code{outer_converged} flag reports whether
+the iteration met the stopping criterion. Numerical rounding can affect
+borderline decisions.
+
 For example, \code{snp_effect_parameters = c("A", "K")} fits a reduced
 alternative in which the marker has no \code{T0} coefficient. This does not
 remove the population or kinship components for \code{T0}. A contrast matrix
