@@ -128,4 +128,4 @@ For function documentation, run `help(package = "mixFunMap")`.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE.md)

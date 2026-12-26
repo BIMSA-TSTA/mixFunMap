@@ -12,6 +12,8 @@ Description: Fits mixed functional mapping models for longitudinal traits
     marker scans, genotype-specific trajectories and genotype-by-environment
     tests across two environments.
 License: MIT + file LICENSE
+URL: https://github.com/BIMSA-TSTA/mixFunMap
+BugReports: https://github.com/BIMSA-TSTA/mixFunMap/issues
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
 RoxygenNote: 7.3.2
