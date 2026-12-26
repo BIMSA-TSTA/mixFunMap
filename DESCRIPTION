@@ -10,8 +10,9 @@ Maintainer: Dengcheng Yang <yangdengcheng@bimsa.cn>
 Description: Fits mixed functional mapping models for longitudinal traits
     with population structure and kinship adjustment. Supports model selection,
     marker scans, genotype-specific trajectories and genotype-by-environment
-    tests across two environments.
-License: MIT + file LICENSE
+    tests across two environments. Distributed under the MIT License.
+License: file LICENSE
+Copyright: 2026 mixFunMap Developers
 URL: https://github.com/BIMSA-TSTA/mixFunMap
 BugReports: https://github.com/BIMSA-TSTA/mixFunMap/issues
 Encoding: UTF-8
