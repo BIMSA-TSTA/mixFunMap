@@ -3,10 +3,10 @@ Type: Package
 Title: Mixed Functional Mapping for Dynamic Traits
 Version: 0.1.1
 Authors@R:
-    person("mixFunMap", "Developers", role = c("aut", "cre"),
+    person("Dengcheng", "Yang", role = c("aut", "cre"),
            email = "yangdengcheng@bimsa.cn")
-Author: mixFunMap Developers
-Maintainer: mixFunMap Developers <yangdengcheng@bimsa.cn>
+Author: Dengcheng Yang [aut, cre]
+Maintainer: Dengcheng Yang <yangdengcheng@bimsa.cn>
 Description: Fits mixed functional mapping models for longitudinal traits
     with population structure and kinship adjustment. Supports model selection,
     marker scans, genotype-specific trajectories and genotype-by-environment
